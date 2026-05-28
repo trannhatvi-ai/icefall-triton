@@ -1,0 +1,8 @@
+huggingface_hub
+kaldifeat
+numpy
+onnx
+onnxruntime
+soundfile
+torch
+tritonclient[grpc]
