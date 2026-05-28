@@ -95,20 +95,22 @@ python3 scripts/triton_asr/build_model_repo.py \
 ## Start Triton
 
 ```bash
-docker run --gpus all --rm \
-  -p 8000:8000 -p 8001:8001 -p 8002:8002 \
-  -v "$PWD/models/triton_asr_model_repository:/models" \
-  nvcr.io/nvidia/tritonserver:24.07-py3 \
-  tritonserver --model-repository=/models
+scripts/triton_asr/run_triton_beam_server.sh
 ```
+
+The current verified runtime mounts `models/triton_beam_asr_model_repository`
+and `.venv-icefall310`. The script uses `TRITON_ASR_EXTRA_SITE` instead of
+overriding `PYTHONPATH`, and preloads `.venv-icefall310/lib/libstdc++.so.6` so
+`kaldifeat` can load inside the Triton container.
 
 ## Run One Offline Audio File
 
 Input WAV must be mono 16 kHz 16-bit PCM.
 
 ```bash
-python3 scripts/triton_asr/client_offline.py \
-  --audio models/icefall_librispeech_pruned_transducer_stateless7/test_wavs/1089-134686-0001.wav \
+.cache/micromamba/bin/micromamba run -p .venv-icefall310 python \
+  scripts/triton_asr/client_beam_triton.py \
+  --audio models/hf_direct_test/test_wavs/1089-134686-0001.wav \
   --url localhost:8001
 ```
 
@@ -117,12 +119,12 @@ Expected output shape:
 ```json
 {
   "audio_path": "...",
+  "model_name": "transducer",
+  "sample_rate": 16000,
   "duration_sec": 0.0,
-  "transcript": "...",
   "latency_ms": 0.0,
   "realtime_factor": 0.0,
-  "chunk_count": 1,
-  "mode": "offline"
+  "transcript": "..."
 }
 ```
 
@@ -141,10 +143,50 @@ This is not streaming. It splits a complete file into fixed offline segments, ru
 
 ```bash
 python3 scripts/triton_asr/benchmark_batching.py \
-  --audio-dir models/icefall_librispeech_pruned_transducer_stateless7/test_wavs \
+  --audio-dir models/hf_direct_test/test_wavs \
   --batch-sizes 1,2,4,8 \
   --url localhost:8001 \
-  --output docs/triton_asr_benchmark_results.md
+  --output docs/triton_asr_benchmark_results.md \
+  --json-output benchmark/outputs/triton_beam_benchmark.json
+```
+
+## Local Upload Demo
+
+Start this after Triton is ready on gRPC port `8001`:
+
+```bash
+.cache/micromamba/bin/micromamba run -p .venv-icefall310 python \
+  scripts/triton_asr/local_demo_server.py \
+  --host 0.0.0.0 \
+  --port 7860 \
+  --triton-url localhost:8001
+```
+
+Open:
+
+```text
+http://localhost:7860
+```
+
+The page accepts one WAV file, calls the Triton gRPC backend, and displays:
+
+- transcript
+- audio duration
+- Triton inference latency
+- end-to-end round-trip latency
+- realtime factor
+- speedup versus realtime
+
+Use `Convert to 16 kHz + Run` for 24 kHz, stereo, or non-16-bit PCM WAV files.
+The server converts WAV uploads to mono 16 kHz 16-bit PCM before inference. This
+path is implemented in Python and does not require `ffmpeg`.
+
+API smoke test:
+
+```bash
+curl -X POST \
+  -F "audio=@models/hf_direct_test/test_wavs/1089-134686-0001.wav" \
+  http://localhost:7860/api/transcribe
 ```
 
 ## Mentor Handoff
@@ -154,7 +196,8 @@ Send:
 - this folder/repo link
 - this document
 - `docs/triton_asr_benchmark_results.md`
-- one real sample JSON output from `client_offline.py`
+- one real sample JSON output from `client_beam_triton.py`
+- local upload UI command from the "Local Upload Demo" section
 - known limitations
 
 Known limitations:

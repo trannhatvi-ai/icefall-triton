@@ -26,7 +26,8 @@ exec docker run --rm \
   -p 8002:8002 \
   -v "$MODEL_REPO:/models:ro" \
   -v "$PY_ENV:/python-env:ro" \
-  -e PYTHONPATH=/python-env/lib/python3.10/site-packages \
-  -e LD_LIBRARY_PATH=/python-env/lib:/python-env/lib/python3.10/site-packages/torch/lib \
+  -e TRITON_ASR_EXTRA_SITE=/python-env/lib/python3.10/site-packages \
+  -e LD_PRELOAD=/python-env/lib/libstdc++.so.6 \
+  -e LD_LIBRARY_PATH=/python-env/lib/python3.10/site-packages/torch/lib \
   "$IMAGE" \
   tritonserver --model-repository=/models

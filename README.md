@@ -19,9 +19,10 @@ Triton Python backend.
 | ✅ Xong | Triton model repository | `models/triton_beam_asr_model_repository` |
 | ✅ Xong | Client gRPC cho Triton backend | `scripts/triton_asr/client_beam_triton.py` |
 | ✅ Xong | Script chạy Triton server | `scripts/triton_asr/run_triton_beam_server.sh` |
-| ⏳ Chờ | Pull Triton Docker image | Chờ mạng/CA nội bộ hoặc pull ở nhà |
-| ⏳ Chờ | Verify Triton container thật | Cần image `nvcr.io/nvidia/tritonserver:24.07-py3` |
-| ⏳ Chờ | Batching | Để làm sau theo scope hiện tại |
+| ✅ Xong | Pull Triton Docker image | Đã pull `nvcr.io/nvidia/tritonserver:24.07-py3` |
+| ✅ Xong | Verify Triton container thật | Health ready, model `transducer` READY |
+| ✅ Xong | Benchmark Triton | `docs/triton_asr_benchmark_results.md`, `benchmark/outputs/triton_beam_benchmark.json` |
+| ✅ Xong | Batching/concurrency benchmark | Batch size 1/2/4/8 bằng concurrent gRPC requests |
 | ⏳ Chờ | Streaming/WebSocket | Chưa nằm trong scope hiện tại |
 | ⏳ Chờ | Model tiếng Việt | Hiện đang dùng English LibriSpeech pretrained |
 
@@ -32,21 +33,26 @@ Triton Python backend.
 | Model artifact | ✅ Checkpoint thật, tokenizer, WAV mẫu |  |
 | ONNX | ✅ Export và check `encoder/decoder/joiner` |  |
 | Decode | ✅ Beam search Python, local decode đúng transcript |  |
-| Audio lớn | ✅ Chunking tuần tự, report JSON/Markdown | ⏳ Chưa làm batching |
-| Benchmark | ✅ Benchmark local tuần tự, có RTF | ⏳ Chưa benchmark Triton |
+| Audio lớn | ✅ Chunking tuần tự, report JSON/Markdown | Streaming/WebSocket chưa thuộc scope |
+| Benchmark | ✅ Benchmark local và Triton, có RTF/throughput |  |
 | Triton repo | ✅ `config.pbtxt`, `model.py`, model files |  |
-| Triton runtime | ✅ Script serve đã chuẩn bị | ⏳ Chưa chạy container thật do chưa pull image |
-| Docker/network |  | ⏳ Đang bị CA nội bộ khi pull image mới |
+| Triton runtime | ✅ Container thật đã chạy, model READY |  |
+| Docker/network | ✅ Docker Desktop đã khởi động, pull image thành công |  |
 
-Phần chưa verify được bằng Triton container thật là do Docker daemon trên máy
-hiện tại không pull được image mới vì lỗi CA nội bộ:
+Triton container thật đã được verify ngày 2026-05-28. Docker Desktop ban đầu
+chưa chạy daemon `desktop-linux`, nhưng sau khi khởi động Docker Desktop đã pull
+được cả `alpine:3.20` và `nvcr.io/nvidia/tritonserver:24.07-py3`.
 
 ```text
-tls: failed to verify certificate: x509: certificate signed by unknown authority
+transducer | 1 | READY
+curl http://localhost:8000/v2/health/ready -> HTTP 200
 ```
 
-Lỗi này xảy ra cả với `docker pull alpine:3.20`, nên đây là blocker Docker/CA,
-không phải blocker của model ONNX hay code decode.
+Runtime fix quan trọng: không đặt toàn bộ `.venv-icefall310/site-packages` vào
+`PYTHONPATH` của Triton Python backend, vì như vậy Triton import nhầm native
+package trong venv. Script server dùng `TRITON_ASR_EXTRA_SITE` để append venv sau
+path gốc của container, `LD_PRELOAD=/python-env/lib/libstdc++.so.6` cho
+`kaldifeat`, và chỉ thêm torch lib vào `LD_LIBRARY_PATH`.
 
 ## Cấu trúc chính
 
@@ -79,11 +85,14 @@ scripts/triton_asr/
   build_triton_beam_repo.py
   run_triton_beam_server.sh
   client_beam_triton.py
+  benchmark_batching.py
 
 tests/
   test_custom_beam_decode.py
   test_build_triton_beam_repo.py
   test_client_beam_triton.py
+  test_benchmark_local_decode.py
+  test_decode_large_audio.py
 ```
 
 ## Nguyên lý hoạt động
@@ -339,39 +348,122 @@ Expected JSON shape:
 }
 ```
 
-## Docker blocker hiện tại
+Kết quả thật đã verify:
 
-Docker Desktop WSL integration đã từng chạy được `hello-world`, nhưng hiện tại
-Docker daemon không pull được image mới vì certificate chain nội bộ thiếu root:
+```text
+duration_sec: 6.625
+latency_ms: 217.82
+realtime_factor: 0.033
+transcript: AFTER EARLY NIGHTFALL THE YELLOW LAMPS WOULD LIGHT UP HERE AND THERE THE SQUALID QUARTER OF THE BROTHELS
+```
+
+Artifact:
+
+```text
+benchmark/outputs/triton_beam_sample.json
+```
+
+## Benchmark Triton thật
+
+Chạy benchmark concurrent requests qua Triton gRPC:
 
 ```bash
-docker pull alpine:3.20
+export LD_LIBRARY_PATH=/mnt/d/AI_thucchien/VSF/icefall-triton/.venv-icefall310/lib:$LD_LIBRARY_PATH
+
+.cache/micromamba/bin/micromamba run -p .venv-icefall310 python \
+  scripts/triton_asr/benchmark_batching.py \
+  --audio-dir models/hf_direct_test/test_wavs \
+  --batch-sizes 1,2,4,8 \
+  --url localhost:8001 \
+  --output docs/triton_asr_benchmark_results.md \
+  --json-output benchmark/outputs/triton_beam_benchmark.json
 ```
 
-Kết quả hiện tại:
+Kết quả thật đã verify:
 
 ```text
-Error response from daemon: failed to resolve reference "docker.io/library/alpine:3.20":
-failed to do request: Head "https://registry-1.docker.io/v2/library/alpine/manifests/3.20":
-tls: failed to verify certificate: x509: certificate signed by unknown authority
+batch_size=1, wall_latency_ms=2495.416, rtf=0.3767, throughput=2.6549 audio sec/s
+batch_size=2, wall_latency_ms=2392.412, rtf=0.1806, throughput=5.5383 audio sec/s
+batch_size=4, wall_latency_ms=2641.484, rtf=0.0997, throughput=10.0322 audio sec/s
+batch_size=8, wall_latency_ms=4007.982, rtf=0.0756, throughput=13.2236 audio sec/s
 ```
 
-Đã xác định proxy trả chain có:
+Artifact:
 
 ```text
-CN=Vingroup Web Gateway
-issuer=CN=Vingroup-Enterprise-CA, DC=Vingroup, DC=local
+docs/triton_asr_benchmark_results.md
+benchmark/outputs/triton_beam_benchmark.json
 ```
 
-Cần cài root CA `Vingroup-Enterprise-CA` vào Windows/Docker Desktop trust store,
-hoặc cấu hình proxy/certificate đúng cho Docker Desktop. Sau khi Docker pull
-lại được, chạy lại phần "Serve bằng Triton" ở trên để verify endpoint thật.
+Lưu ý: đây là client-side concurrent request benchmark cho offline Triton gRPC,
+không phải streaming và không phải dynamic batching trong một tensor batch.
+
+## Local upload UI cho mentor
+
+Khi Triton đang chạy ở `localhost:8001`, có thể mở server demo local để upload
+WAV và xem transcript/metrics trong browser:
+
+```bash
+export LD_LIBRARY_PATH=/mnt/d/AI_thucchien/VSF/icefall-triton/.venv-icefall310/lib:$LD_LIBRARY_PATH
+
+.cache/micromamba/bin/micromamba run -p .venv-icefall310 python \
+  scripts/triton_asr/local_demo_server.py \
+  --host 0.0.0.0 \
+  --port 7860 \
+  --triton-url localhost:8001
+```
+
+Mở:
+
+```text
+http://localhost:7860
+```
+
+UI nhận WAV, gọi Triton gRPC thật, rồi hiển thị:
+
+- transcript
+- audio duration
+- Triton latency
+- browser/server round-trip
+- realtime factor
+- speedup so với realtime
+
+Nếu WAV không đúng format model cần, dùng nút `Convert to 16 kHz + Run`. Server
+sẽ chuyển WAV về mono 16 kHz 16-bit PCM trước khi gọi Triton. Phần này không cần
+`ffmpeg`; demo server tự resample WAV bằng Python.
+
+API test nhanh:
+
+```bash
+curl -X POST \
+  -F "audio=@models/hf_direct_test/test_wavs/1089-134686-0001.wav" \
+  http://localhost:7860/api/transcribe
+```
+
+Kết quả thật đã verify với audio mẫu:
+
+```text
+latency_ms: 232.336
+round_trip_ms: 269.424
+realtime_factor: 0.0351
+speedup: 28.51x
+```
+
+Kết quả thật đã verify với WAV 24 kHz và nút convert:
+
+```text
+sample_rate: 16000
+converted: true
+latency_ms: 237.021
+realtime_factor: 0.0358
+speedup: 27.95x
+```
 
 ## Giới hạn hiện tại
 
 - Model là English LibriSpeech, chưa phải model tiếng Việt.
 - Decode là offline một file WAV, chưa phải streaming WebSocket.
-- Local large-audio decode hiện là chunking tuần tự, chưa làm batching.
+- Local large-audio decode hiện là chunking tuần tự; benchmark Triton hiện là concurrent requests.
 - Beam search hiện chạy CPU qua ONNX Runtime trong Python backend.
 - Chưa có external language model.
-- Triton container chưa được verify trên máy này vì Docker pull đang bị chặn bởi CA.
+- Container log có cảnh báo không thấy NVIDIA driver trong container, nên benchmark hiện là CPU path.

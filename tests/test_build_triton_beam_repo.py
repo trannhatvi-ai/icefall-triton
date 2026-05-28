@@ -23,5 +23,7 @@ def test_build_triton_beam_repo_creates_python_backend_layout(tmp_path):
     assert (model_dir / "tokens.txt").is_file()
 
     config = (output_dir / "transducer" / "config.pbtxt").read_text(encoding="utf-8")
+    model_source = (model_dir / "model.py").read_text(encoding="utf-8")
     assert 'backend: "python"' in config
     assert "BEAM_SIZE" in config
+    assert "TRITON_ASR_EXTRA_SITE" in model_source

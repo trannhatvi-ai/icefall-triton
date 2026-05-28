@@ -20,4 +20,8 @@ Ngày: 2026-05-28
 - Sửa hướng dùng checkpoint đúng để tránh export nhầm file pointer.
 - Xác định môi trường Python hiện tại không phù hợp với Icefall/k2 cũ.
 - Chuyển hướng sang dùng Docker image Icefall chính thức để có đúng runtime.
-- Tiếp tục tải image runtime, sau đó export ONNX, chạy Triton, chạy client và benchmark thật.
+- Đã khởi động Docker Desktop, pull được `nvcr.io/nvidia/tritonserver:24.07-py3`.
+- Đã sửa runtime script để Triton Python backend dùng `TRITON_ASR_EXTRA_SITE` và `LD_PRELOAD` cho `libstdc++.so.6`, tránh lỗi import `numpy`/`kaldifeat`.
+- Đã chạy Triton container thật, model `transducer` READY, health endpoint HTTP 200.
+- Đã chạy client gRPC thật, transcript audio mẫu khớp LibriSpeech.
+- Đã chạy benchmark Triton thật với batch size 1/2/4/8 và lưu artifact trong `docs/triton_asr_benchmark_results.md`.

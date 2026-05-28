@@ -58,9 +58,14 @@ MODEL_TEMPLATE = '''from __future__ import annotations
 
 import json
 import os
+import sys
 
 import numpy as np
 import triton_python_backend_utils as pb_utils
+
+extra_site = os.environ.get("TRITON_ASR_EXTRA_SITE")
+if extra_site and extra_site not in sys.path:
+    sys.path.append(extra_site)
 
 from custom_beam_decode import CustomBeamTransducer
 

@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CLIENT = ROOT / "scripts/triton_asr/client_offline.py"
+CLIENT = ROOT / "scripts/triton_asr/client_beam_triton.py"
 DEFAULT_OUTPUT = ROOT / "docs/triton_asr_benchmark_results.md"
 
 
@@ -21,8 +21,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--url", default="localhost:8001")
     parser.add_argument("--model-name", default="transducer")
     parser.add_argument("--batch-sizes", default="1,2,4,8")
-    parser.add_argument("--chunk-seconds", type=float, default=0.0)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--json-output", type=Path)
     return parser.parse_args()
 
 
@@ -63,6 +63,9 @@ def main() -> None:
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(render_markdown(args, rows), encoding="utf-8")
+    if args.json_output:
+        args.json_output.parent.mkdir(parents=True, exist_ok=True)
+        args.json_output.write_text(json.dumps({"rows": rows}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"Wrote benchmark results to {args.output}")
 
 
@@ -86,8 +89,6 @@ def run_one(audio: Path, args: argparse.Namespace) -> dict:
         "--model-name",
         args.model_name,
     ]
-    if args.chunk_seconds:
-        command.extend(["--chunk-seconds", str(args.chunk_seconds)])
     completed = subprocess.run(command, text=True, capture_output=True)
     if completed.returncode != 0:
         if completed.stdout:
@@ -129,7 +130,8 @@ def render_markdown(args: argparse.Namespace, rows: list[dict]) -> str:
         f"- Audio dir: `{args.audio_dir}`",
         f"- Triton URL: `{args.url}`",
         f"- Model name: `{args.model_name}`",
-        f"- Chunk seconds: `{args.chunk_seconds}`",
+        "- Client: `scripts/triton_asr/client_beam_triton.py`",
+        "- Mode: client-side concurrent requests against the Triton Python backend",
         "",
         "| Batch size | Audio files | Audio seconds | Wall latency ms | Avg latency ms | P95 latency ms | RTF | Throughput audio sec/s | GPU before MB | GPU after MB |",
         "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
