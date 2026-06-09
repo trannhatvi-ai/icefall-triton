@@ -1,4 +1,4 @@
-# Icefall ASR Triton Serving
+﻿# Icefall ASR Triton Serving
 
 This is an offline ASR serving PoC for the real Icefall LibriSpeech `pruned_transducer_stateless7` pretrained model.
 
@@ -146,7 +146,7 @@ python3 scripts/triton_asr/benchmark_batching.py \
   --audio-dir models/hf_direct_test/test_wavs \
   --batch-sizes 1,2,4,8 \
   --url localhost:8001 \
-  --output docs/triton_asr_benchmark_results.md \
+  --output docs/archive/results/triton_asr_benchmark_results.md \
   --json-output benchmark/outputs/triton_beam_benchmark.json
 ```
 
@@ -195,7 +195,7 @@ Send:
 
 - this folder/repo link
 - this document
-- `docs/triton_asr_benchmark_results.md`
+- `docs/archive/results/triton_asr_benchmark_results.md`
 - one real sample JSON output from `client_beam_triton.py`
 - local upload UI command from the "Local Upload Demo" section
 - known limitations

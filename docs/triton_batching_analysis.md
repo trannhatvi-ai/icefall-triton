@@ -1,4 +1,4 @@
-# Triton Batching Analysis
+﻿# Triton Batching Analysis
 
 ## Current Status
 
@@ -44,7 +44,7 @@ python scripts/triton_asr/benchmark_batching.py \
   --short-p95-sla-ms 1000 \
   --long-latency-sla-ms 3000 \
   --rtf-target 1.0 \
-  --output docs/triton_asr_dynamic_batching_results.md \
+  --output docs/archive/results/triton_asr_dynamic_batching_results.md \
   --json-output benchmark/outputs/triton_dynamic_batching_results.json
 ```
 
