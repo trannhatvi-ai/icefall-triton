@@ -1,27 +1,27 @@
-﻿# Icefall Triton ASR - Notion Report v3
+# Icefall Triton ASR - Notion Report v3
 
-## 1. Káº¿t luáº­n triá»ƒn khai
+## 1. Kết luận triển khai
 
-| Váº¥n Ä‘á» | Káº¿t quáº£ hiá»‡n táº¡i | HÆ°á»›ng giáº£i quyáº¿t |
+| Vấn đề | Kết quả hiện tại | Hướng giải quyết |
 | --- | --- | --- |
-| Cháº¥t lÆ°á»£ng model | Triton WER gáº§n khá»›p benchmark gá»‘c Icefall trÃªn LibriSpeech | CÃ³ thá»ƒ dÃ¹ng pipeline hiá»‡n táº¡i lÃ m baseline English ASR |
-| File ngáº¯n + file dÃ i trong cÃ¹ng queue | ÄÃ£ cÃ³ module scheduler `scripts/triton_asr/batching_policy.py` vÃ  benchmark `all_buckets` | DÃ¹ng duration buckets + padding + `AUDIO_LENGTH` |
-| Chá»‘t policy báº±ng SLA | Benchmark Ä‘Ã£ cÃ³ fields `recommended`, `meets_short_p95_sla`, `meets_long_latency_sla`, `meets_rtf_target` | Cháº¡y benchmark vá»›i SLA má»¥c tiÃªu Ä‘á»ƒ chá»n policy báº±ng sá»‘ |
-| File ngáº¯n cáº§n pháº£n há»“i nhanh | `latency_first` báº£o vá»‡ nhÃ³m file ngáº¯n | DÃ¹ng lÃ m default cho API/UI tÆ°Æ¡ng tÃ¡c |
-| Batch/offline throughput | `throughput_first` tÄƒng gom batch nhÆ°ng cÃ³ thá»ƒ lÃ m file ngáº¯n cháº­m | Chá»‰ dÃ¹ng cho workload offline |
-| Audio dÃ i | ÄÃ£ cÃ³ long-audio dataset cÃ³ reference tháº­t, chunk strategy `fixed/silence`, vÃ  boundary metrics | Chá»n chunk `15s`, no-overlap lÃ m default; dÃ¹ng boundary metrics Ä‘á»ƒ flag rá»§i ro |
-| GPU RTX 3050 | CUDA provider cháº¡y Ä‘Æ°á»£c nhÆ°ng chÆ°a chá»©ng minh speedup tá»‘t | KhÃ´ng claim GPU speedup; tá»‘i Æ°u decode/runtime trÆ°á»›c |
-| Scale instance | ÄÃ£ cÃ³ rubric Ã¡p dá»¥ng cho má»i GPU | Chá»n instance count báº±ng benchmark VRAM/P95/RTF/throughput |
+| Chất lượng model | Triton WER gần khớp benchmark gốc Icefall trên LibriSpeech | Có thể dùng pipeline hiện tại làm baseline English ASR |
+| File ngắn + file dài trong cùng queue | Đã có module scheduler `scripts/triton_asr/batching_policy.py` và benchmark `all_buckets` | Dùng duration buckets + padding + `AUDIO_LENGTH` |
+| Chốt policy bằng SLA | Benchmark đã có fields `recommended`, `meets_short_p95_sla`, `meets_long_latency_sla`, `meets_rtf_target` | Chạy benchmark với SLA mục tiêu để chọn policy bằng số |
+| File ngắn cần phản hồi nhanh | `latency_first` bảo vệ nhóm file ngắn | Dùng làm default cho API/UI tương tác |
+| Batch/offline throughput | `throughput_first` tăng gom batch nhưng có thể làm file ngắn chậm | Chỉ dùng cho workload offline |
+| Audio dài | Đã có long-audio dataset có reference thật, chunk strategy `fixed/silence`, và boundary metrics | Chọn chunk `15s`, no-overlap làm default; dùng boundary metrics để flag rủi ro |
+| GPU RTX 3050 | CUDA provider chạy được nhưng chưa chứng minh speedup tốt | Không claim GPU speedup; tối ưu decode/runtime trước |
+| Scale instance | Đã có rubric áp dụng cho mọi GPU | Chọn instance count bằng benchmark VRAM/P95/RTF/throughput |
 
-## 2. Benchmark Ä‘áº§y Ä‘á»§
+## 2. Benchmark đầy đủ
 
-| NhÃ³m benchmark | File káº¿t quáº£ | JSON |
+| Nhóm benchmark | File kết quả | JSON |
 | --- | --- | --- |
 | LibriSpeech quality | `docs/model_quality_comparison.md` | `benchmark/outputs/librispeech_test_clean_triton_wer_results.json`, `benchmark/outputs/librispeech_test_other_triton_wer_results.json` |
 | People's Speech 50 files | `docs/archive/results/peoples_speech_triton_wer_results.md` | `benchmark/outputs/peoples_speech_triton_wer_results.json` |
-| Dynamic batching cÆ¡ báº£n | `docs/archive/results/triton_asr_dynamic_batching_results.md` | `benchmark/outputs/triton_dynamic_batching_results.json` |
-| Dynamic batching cÃ³ padding | `docs/archive/results/triton_asr_dynamic_batching_padded_results.md` | `benchmark/outputs/triton_dynamic_batching_padded_results.json` |
-| Mixed queue Ä‘á»§ short + long | `docs/archive/results/triton_asr_dynamic_batching_all_buckets_results.md` | `benchmark/outputs/triton_dynamic_batching_all_buckets_results.json` |
+| Dynamic batching cơ bản | `docs/archive/results/triton_asr_dynamic_batching_results.md` | `benchmark/outputs/triton_dynamic_batching_results.json` |
+| Dynamic batching có padding | `docs/archive/results/triton_asr_dynamic_batching_padded_results.md` | `benchmark/outputs/triton_dynamic_batching_padded_results.json` |
+| Mixed queue đủ short + long | `docs/archive/results/triton_asr_dynamic_batching_all_buckets_results.md` | `benchmark/outputs/triton_dynamic_batching_all_buckets_results.json` |
 | Chunk sweep synthetic | `docs/archive/results/triton_chunk_size_evaluation.md` | `benchmark/outputs/triton_chunk_size_evaluation.json` |
 | Chunk sweep real reference | `docs/archive/results/triton_chunk_size_real_reference_evaluation.md` | `benchmark/outputs/triton_chunk_size_real_reference_evaluation.json` |
 | Chunk sweep real reference + overlap | `docs/archive/results/triton_chunk_size_real_reference_overlap_evaluation.md` | `benchmark/outputs/triton_chunk_size_real_reference_overlap_evaluation.json` |
@@ -30,160 +30,160 @@
 | Batching/chunking artifact audit | `docs/triton_batching_chunking_audit.md` | `benchmark/outputs/triton_batching_chunking_audit.json` |
 | Batching/GPU risk analysis | `docs/triton_batching_analysis.md` | N/A |
 
-## 3. Sá»‘ chÃ­nh
+## 3. Số chính
 
 ### 3.1. Quality baseline
 
-| Split | Published WER | Triton WER | RTF | Káº¿t luáº­n |
+| Split | Published WER | Triton WER | RTF | Kết luận |
 | --- | ---: | ---: | ---: | --- |
-| test-clean | 0.0215 | 0.021702 | 0.0548 | Äáº¡t baseline |
-| test-other | 0.0520 | 0.052156 | 0.0550 | Äáº¡t baseline |
+| test-clean | 0.0215 | 0.021702 | 0.0548 | Đạt baseline |
+| test-other | 0.0520 | 0.052156 | 0.0550 | Đạt baseline |
 
 ### 3.2. Mixed short/long queue
 
-| Policy | Batch capacity | Bucket | Short P95 ms | Long latency ms | RTF | Throughput audio sec/s | Recommended | Quyáº¿t Ä‘á»‹nh |
+| Policy | Batch capacity | Bucket | Short P95 ms | Long latency ms | RTF | Throughput audio sec/s | Recommended | Quyết định |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| all_buckets | 4 | 0-5 + 15-60 | 1076.830 | 2526.616 | 0.1957 | 5.1100 | False | KhÃ´ng chá»n vÃ¬ short P95 vÆ°á»£t SLA 1000ms |
-| all_buckets | 8 | 0-5 + 15-60 | 957.737 | 2585.317 | 0.1968 | 5.0810 | True | Chá»n lÃ m káº¿t quáº£ mixed-queue hiá»‡n táº¡i |
+| all_buckets | 4 | 0-5 + 15-60 | 1076.830 | 2526.616 | 0.1957 | 5.1100 | False | Không chọn vì short P95 vượt SLA 1000ms |
+| all_buckets | 8 | 0-5 + 15-60 | 957.737 | 2585.317 | 0.1968 | 5.0810 | True | Chọn làm kết quả mixed-queue hiện tại |
 
-Policy chá»‘t:
+Policy chốt:
 
-| Workload | Policy | LÃ½ do |
+| Workload | Policy | Lý do |
 | --- | --- | --- |
-| API/UI file ngáº¯n | `latency_first` | Giá»¯ short-file latency tháº¥p |
-| Queue cÃ³ cáº£ file ngáº¯n vÃ  dÃ i | `all_buckets` | KhÃ´ng bá» file dÃ i, khÃ´ng Ä‘á»ƒ file dÃ i kÃ©o cháº­m file ngáº¯n |
-| Offline batch | `throughput_first` | Æ¯u tiÃªn throughput, cháº¥p nháº­n latency file ngáº¯n xáº¥u hÆ¡n |
+| API/UI file ngắn | `latency_first` | Giữ short-file latency thấp |
+| Queue có cả file ngắn và dài | `all_buckets` | Không bỏ file dài, không để file dài kéo chậm file ngắn |
+| Offline batch | `throughput_first` | Ưu tiên throughput, chấp nhận latency file ngắn xấu hơn |
 
-Benchmark batching hiá»‡n há»— trá»£ chá»‘t policy báº±ng SLA:
+Benchmark batching hiện hỗ trợ chốt policy bằng SLA:
 
-| CLI | Má»¥c Ä‘Ã­ch |
+| CLI | Mục đích |
 | --- | --- |
-| `--short-p95-sla-ms` | NgÆ°á»¡ng P95 cho file ngáº¯n |
-| `--long-latency-sla-ms` | NgÆ°á»¡ng latency cho file dÃ i |
-| `--rtf-target` | NgÆ°á»¡ng realtime factor |
-| Output `recommended` | `True` khi row Ä‘áº¡t cÃ¡c ngÆ°á»¡ng trÃªn |
+| `--short-p95-sla-ms` | Ngưỡng P95 cho file ngắn |
+| `--long-latency-sla-ms` | Ngưỡng latency cho file dài |
+| `--rtf-target` | Ngưỡng realtime factor |
+| Output `recommended` | `True` khi row đạt các ngưỡng trên |
 
 Production-facing code:
 
-| Module | Vai trÃ² |
+| Module | Vai trò |
 | --- | --- |
-| `scripts/triton_asr/batching_policy.py` | Chia queue thÃ nh duration buckets, chá»n batch theo `latency_first`, `throughput_first`, `all_buckets` |
-| `scripts/triton_asr/benchmark_batching.py` | DÃ¹ng policy module Ä‘á»ƒ benchmark vÃ  xuáº¥t SLA/recommended fields |
-| `scripts/triton_asr/run_batching_chunking_suite.py` | Cháº¡y láº¡i cáº£ batching + chunking fixed/silence báº±ng má»™t lá»‡nh khi Triton sáºµn |
-| `scripts/triton_asr/audit_batching_chunking_artifacts.py` | Kiá»ƒm tra artifact nÃ o Ä‘Ã£ cÃ³ sá»‘ tháº­t, artifact nÃ o cÃ²n pending |
+| `scripts/triton_asr/batching_policy.py` | Chia queue thành duration buckets, chọn batch theo `latency_first`, `throughput_first`, `all_buckets` |
+| `scripts/triton_asr/benchmark_batching.py` | Dùng policy module để benchmark và xuất SLA/recommended fields |
+| `scripts/triton_asr/run_batching_chunking_suite.py` | Chạy lại cả batching + chunking fixed/silence bằng một lệnh khi Triton sẵn |
+| `scripts/triton_asr/audit_batching_chunking_artifacts.py` | Kiểm tra artifact nào đã có số thật, artifact nào còn pending |
 
 ### 3.3. Long-audio chunking
 
-Dataset: People's Speech long WAV, khoáº£ng 70.545s, cÃ³ reference tháº­t.
+Dataset: People's Speech long WAV, khoảng 70.545s, có reference thật.
 
 Fixed chunk result:
 
-| Chunk sec | Chunks | Total latency ms | RTF | WER | CER | Quyáº¿t Ä‘á»‹nh |
+| Chunk sec | Chunks | Total latency ms | RTF | WER | CER | Quyết định |
 | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| 10 | 8 | 7357.014 | 0.1043 | 0.420455 | 0.250630 | KhÃ´ng chá»n |
-| 15 | 5 | 5116.426 | 0.0725 | 0.363636 | 0.212846 | Chá»n default |
-| 30 | 3 | 5111.402 | 0.0725 | 0.409091 | 0.249370 | KhÃ´ng chá»n |
+| 10 | 8 | 7357.014 | 0.1043 | 0.420455 | 0.250630 | Không chọn |
+| 15 | 5 | 5116.426 | 0.0725 | 0.363636 | 0.212846 | Chọn default |
+| 30 | 3 | 5111.402 | 0.0725 | 0.409091 | 0.249370 | Không chọn |
 
 Silence-boundary result:
 
-| Chunk sec | Chunks | Total latency ms | RTF | WER | CER | Quyáº¿t Ä‘á»‹nh |
+| Chunk sec | Chunks | Total latency ms | RTF | WER | CER | Quyết định |
 | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| 10 | 8 | 6384.464 | 0.0905 | 0.409091 | 0.248111 | KhÃ´ng chá»n |
-| 15 | 5 | 4894.031 | 0.0694 | 0.363636 | 0.216625 | KhÃ´ng tháº¯ng fixed |
-| 30 | 3 | 4798.648 | 0.0680 | 0.414773 | 0.253149 | KhÃ´ng chá»n |
+| 10 | 8 | 6384.464 | 0.0905 | 0.409091 | 0.248111 | Không chọn |
+| 15 | 5 | 4894.031 | 0.0694 | 0.363636 | 0.216625 | Không thắng fixed |
+| 30 | 3 | 4798.648 | 0.0680 | 0.414773 | 0.253149 | Không chọn |
 
-Long-audio hiá»‡n cÃ³ 2 chunk strategy:
+Long-audio hiện có 2 chunk strategy:
 
-| Strategy | Khi dÃ¹ng | Quyáº¿t Ä‘á»‹nh |
+| Strategy | Khi dùng | Quyết định |
 | --- | --- | --- |
-| `fixed` | Benchmark chuáº©n, cáº¯t Ä‘Ãºng theo sá»‘ giÃ¢y | Default hiá»‡n táº¡i vÃ¬ Ä‘Ã£ cÃ³ sá»‘ WER/CER tháº­t |
-| `silence` | Audio cÃ³ khoáº£ng nghá»‰ rÃµ, muá»‘n giáº£m cáº¯t giá»¯a cÃ¢u | ÄÃ£ Ä‘o; chÆ°a tháº¯ng fixed trÃªn dataset hiá»‡n táº¡i |
+| `fixed` | Benchmark chuẩn, cắt đúng theo số giây | Default hiện tại vì đã có số WER/CER thật |
+| `silence` | Audio có khoảng nghỉ rõ, muốn giảm cắt giữa câu | Đã đo; chưa thắng fixed trên dataset hiện tại |
 
 Boundary metrics trong JSON/Markdown:
 
-| Metric | DÃ¹ng Ä‘á»ƒ lÃ m gÃ¬ |
+| Metric | Dùng để làm gì |
 | --- | --- |
-| `empty_chunk_count` | Flag chunk khÃ´ng cÃ³ transcript hoáº·c Ã­t speech |
-| `max_boundary_shift_sec` | Äo má»©c boundary bá»‹ dá»‹ch khi dÃ¹ng strategy `silence` |
-| `boundary_risk` | `normal` hoáº·c `review` Ä‘á»ƒ biáº¿t chunk result cáº§n xem láº¡i |
+| `empty_chunk_count` | Flag chunk không có transcript hoặc ít speech |
+| `max_boundary_shift_sec` | Đo mức boundary bị dịch khi dùng strategy `silence` |
+| `boundary_risk` | `normal` hoặc `review` để biết chunk result cần xem lại |
 
-ÄÃ£ táº¡o thÃªm long-reference dataset dÃ i hÆ¡n:
+Đã tạo thêm long-reference dataset dài hơn:
 
 | Dataset | Duration | Source utterances | Status |
 | --- | ---: | ---: | --- |
-| `peoples_speech_long_240s.wav` | 242.867s | 40 | Dataset/reference Ä‘Ã£ táº¡o; benchmark pending vÃ¬ Triton gRPC bá»‹ refused khi cháº¡y |
+| `peoples_speech_long_240s.wav` | 242.867s | 40 | Dataset/reference đã tạo; benchmark pending vì Triton gRPC bị refused khi chạy |
 
-Artifact audit hiá»‡n táº¡i:
+Artifact audit hiện tại:
 
 | Area | Status |
 | --- | --- |
 | Required batching artifact | Ready |
 | Required 70s fixed/silence chunk artifacts | Ready |
 | 240s dataset/reference | Ready |
-| 240s fixed/silence benchmark | Optional pending, rerun khi Triton á»•n Ä‘á»‹nh |
+| 240s fixed/silence benchmark | Optional pending, rerun khi Triton ổn định |
 
-### 3.4. GPU hiá»‡n táº¡i
+### 3.4. GPU hiện tại
 
-| GPU | VRAM | Provider | Káº¿t quáº£ |
+| GPU | VRAM | Provider | Kết quả |
 | --- | ---: | --- | --- |
-| NVIDIA GeForce RTX 3050 Laptop GPU | 4096 MB | `CUDAExecutionProvider,CPUExecutionProvider` | Cháº¡y Ä‘Æ°á»£c nhÆ°ng chÆ°a chá»©ng minh speedup tá»‘t |
+| NVIDIA GeForce RTX 3050 Laptop GPU | 4096 MB | `CUDAExecutionProvider,CPUExecutionProvider` | Chạy được nhưng chưa chứng minh speedup tốt |
 
-Quyáº¿t Ä‘á»‹nh: khÃ´ng claim GPU speedup. Náº¿u cáº§n nhanh hÆ¡n, Æ°u tiÃªn tá»‘i Æ°u decode loop/control flow hoáº·c Ä‘á»•i sang backend/runtime ASR tá»‘i Æ°u hÆ¡n.
+Quyết định: không claim GPU speedup. Nếu cần nhanh hơn, ưu tiên tối ưu decode loop/control flow hoặc đổi sang backend/runtime ASR tối ưu hơn.
 
 ## 4. Scale instance
 
-### 4.1. Rubric Ã¡p dá»¥ng cho má»i GPU
+### 4.1. Rubric áp dụng cho mọi GPU
 
-| Äiá»u kiá»‡n Ä‘o | Pass | Fail | HÃ nh Ä‘á»™ng |
+| Điều kiện đo | Pass | Fail | Hành động |
 | --- | --- | --- | --- |
-| VRAM sau load model + batch má»¥c tiÃªu | CÃ²n Ã­t nháº¥t 20-30% | Gáº§n Ä‘áº§y hoáº·c OOM | KhÃ´ng tÄƒng instance, giáº£m batch/model footprint |
-| P95 latency khi tÄƒng instance | Giá»¯ trong SLA | TÄƒng máº¡nh | Giáº£m instance hoáº·c tÃ¡ch queue |
-| RTF | `< 1.0` | `>= 1.0` | Giáº£m táº£i hoáº·c tá»‘i Æ°u runtime |
-| Throughput khi tÄƒng instance | TÄƒng rÃµ | KhÃ´ng tÄƒng/bÃ£o hÃ²a | Giá»¯ instance count cÅ© |
-| GPU util | Cao á»•n Ä‘á»‹nh | Tháº¥p nhÆ°ng CPU cao | Tá»‘i Æ°u Python/backend/client trÆ°á»›c |
-| CPU util | KhÃ´ng ngháº½n | CPU cao | KhÃ´ng scale instance GPU trÆ°á»›c |
+| VRAM sau load model + batch mục tiêu | Còn ít nhất 20-30% | Gần đầy hoặc OOM | Không tăng instance, giảm batch/model footprint |
+| P95 latency khi tăng instance | Giữ trong SLA | Tăng mạnh | Giảm instance hoặc tách queue |
+| RTF | `< 1.0` | `>= 1.0` | Giảm tải hoặc tối ưu runtime |
+| Throughput khi tăng instance | Tăng rõ | Không tăng/bão hòa | Giữ instance count cũ |
+| GPU util | Cao ổn định | Thấp nhưng CPU cao | Tối ưu Python/backend/client trước |
+| CPU util | Không nghẽn | CPU cao | Không scale instance GPU trước |
 
-### 4.2. Instance start point theo nhÃ³m GPU
+### 4.2. Instance start point theo nhóm GPU
 
-| NhÃ³m GPU | VRAM | Instance báº¯t Ä‘áº§u | HÃ nh Ä‘á»™ng scale |
+| Nhóm GPU | VRAM | Instance bắt đầu | Hành động scale |
 | --- | ---: | ---: | --- |
-| Laptop/low VRAM | 4-6GB | 1 | TÄƒng batch/concurrency trÆ°á»›c, trÃ¡nh thÃªm instance náº¿u VRAM sÃ¡t tráº§n |
-| Mid-range | 8-12GB | 1 | Thá»­ batch lá»›n hÆ¡n, sau Ä‘Ã³ benchmark `instance_count=2` |
-| Server inference | 16-24GB | 1-2 | Cháº¡y matrix batch x instance |
-| Datacenter | 40GB+ | 2+ | TÄƒng instance dáº§n, dá»«ng khi P95 xáº¥u hoáº·c throughput bÃ£o hÃ²a |
+| Laptop/low VRAM | 4-6GB | 1 | Tăng batch/concurrency trước, tránh thêm instance nếu VRAM sát trần |
+| Mid-range | 8-12GB | 1 | Thử batch lớn hơn, sau đó benchmark `instance_count=2` |
+| Server inference | 16-24GB | 1-2 | Chạy matrix batch x instance |
+| Datacenter | 40GB+ | 2+ | Tăng instance dần, dừng khi P95 xấu hoặc throughput bão hòa |
 
-### 4.3. Náº¿u cÃ²n thá»«a tÃ i nguyÃªn
+### 4.3. Nếu còn thừa tài nguyên
 
-| TÃ¬nh tráº¡ng | HÃ nh Ä‘á»™ng |
+| Tình trạng | Hành động |
 | --- | --- |
-| CÃ²n VRAM, GPU util tháº¥p, P95 tá»‘t | TÄƒng batch/concurrency |
-| CÃ²n VRAM, batch Ä‘Ã£ bÃ£o hÃ²a | Thá»­ tÄƒng `instance_count` |
-| VRAM gáº§n Ä‘áº§y | KhÃ´ng tÄƒng instance; giáº£m memory footprint |
-| GPU tháº¥p, CPU cao | Tá»‘i Æ°u decode Python/control flow |
-| P95 xáº¥u vÃ¬ file ngáº¯n bá»‹ káº¹t | DÃ¹ng `latency_first` hoáº·c `all_buckets` |
-| Throughput tháº¥p nhÆ°ng P95 cÃ²n tá»‘t | TÄƒng batch, tÄƒng concurrency, rá»“i má»›i thá»­ instance |
+| Còn VRAM, GPU util thấp, P95 tốt | Tăng batch/concurrency |
+| Còn VRAM, batch đã bão hòa | Thử tăng `instance_count` |
+| VRAM gần đầy | Không tăng instance; giảm memory footprint |
+| GPU thấp, CPU cao | Tối ưu decode Python/control flow |
+| P95 xấu vì file ngắn bị kẹt | Dùng `latency_first` hoặc `all_buckets` |
+| Throughput thấp nhưng P95 còn tốt | Tăng batch, tăng concurrency, rồi mới thử instance |
 
-### 4.4. Káº¿t quáº£ RTX 3050 Ä‘Ã£ Ä‘o
+### 4.4. Kết quả RTX 3050 đã đo
 
-| Metric | GiÃ¡ trá»‹ | Quyáº¿t Ä‘á»‹nh |
+| Metric | Giá trị | Quyết định |
 | --- | ---: | --- |
 | VRAM total | 4096 MB | Low-VRAM GPU |
-| VRAM sau benchmark | ~3856 MB | KhÃ´ng Ä‘á»§ headroom |
-| Instance khuyáº¿n nghá»‹ | 1 | KhÃ´ng tÄƒng lÃªn 2 |
-| Scale trÆ°á»›c | batch/concurrency + `all_buckets` | PhÃ¹ há»£p hÆ¡n thÃªm instance |
+| VRAM sau benchmark | ~3856 MB | Không đủ headroom |
+| Instance khuyến nghị | 1 | Không tăng lên 2 |
+| Scale trước | batch/concurrency + `all_buckets` | Phù hợp hơn thêm instance |
 
-## 5. Quyáº¿t Ä‘á»‹nh chá»‘t
+## 5. Quyết định chốt
 
-| Háº¡ng má»¥c | Chá»‘t hiá»‡n táº¡i |
+| Hạng mục | Chốt hiện tại |
 | --- | --- |
 | Default interactive policy | `latency_first` |
 | Default mixed-queue policy | `all_buckets` |
 | Default long-audio chunk | `15s`, no overlap, strategy `fixed` |
-| Long-audio production candidate | Giá»¯ `silence` lÃ m tÃ¹y chá»n benchmark, chÆ°a Ä‘á»•i default |
-| Default instance count cho GPU chÆ°a Ä‘o | Báº¯t Ä‘áº§u `1`, tÄƒng báº±ng benchmark |
+| Long-audio production candidate | Giữ `silence` làm tùy chọn benchmark, chưa đổi default |
+| Default instance count cho GPU chưa đo | Bắt đầu `1`, tăng bằng benchmark |
 | RTX 3050 instance count | `1` |
-| GPU speedup | ChÆ°a claim |
-| RTX 3060 | KhÃ´ng Ä‘Æ°a vÃ o káº¿t luáº­n hiá»‡n táº¡i |
+| GPU speedup | Chưa claim |
+| RTX 3060 | Không đưa vào kết luận hiện tại |
 
 ## 6. Hotword biasing plan
 
@@ -302,25 +302,25 @@ Behavior:
 - LM adds score only to non-blank token expansions, after model log-prob and hotword bias.
 - This is a deployable prototype for benchmarking; it is not a full KenLM word-level shallow-fusion implementation.
 
-## 7. Viá»‡c cÃ²n thiáº¿u Ä‘á»ƒ production-ready
+## 7. Việc còn thiếu để production-ready
 
-| Viá»‡c thiáº¿u | HÆ°á»›ng xá»­ lÃ½ |
+| Việc thiếu | Hướng xử lý |
 | --- | --- |
-| Production scheduler | Implement service route request vÃ o duration bucket |
-| Benchmark tiáº¿ng Viá»‡t | ThÃªm model/dataset tiáº¿ng Viá»‡t vÃ  Ä‘o WER/CER riÃªng |
-| Streaming realtime | ThÃªm WebSocket/streaming path |
-| Autoscaling | Äo instance matrix trÃªn GPU má»¥c tiÃªu rá»“i Ä‘áº·t rule scale |
-| GPU speedup tháº­t | Refactor decode hoáº·c Ä‘á»•i runtime/backend |
-| Long-audio production hardening | Rerun `peoples_speech_long_240s.wav`, sau Ä‘Ã³ má»Ÿ rá»™ng lÃªn 5-30 phÃºt khi Triton á»•n Ä‘á»‹nh |
+| Production scheduler | Implement service route request vào duration bucket |
+| Benchmark tiếng Việt | Thêm model/dataset tiếng Việt và đo WER/CER riêng |
+| Streaming realtime | Thêm WebSocket/streaming path |
+| Autoscaling | Đo instance matrix trên GPU mục tiêu rồi đặt rule scale |
+| GPU speedup thật | Refactor decode hoặc đổi runtime/backend |
+| Long-audio production hardening | Rerun `peoples_speech_long_240s.wav`, sau đó mở rộng lên 5-30 phút khi Triton ổn định |
 
 ## 8. Rerun suite
 
-| Lá»‡nh | Má»¥c Ä‘Ã­ch |
+| Lệnh | Mục đích |
 | --- | --- |
 | `python scripts/triton_asr/run_batching_chunking_suite.py` | Rerun batching `all_buckets` + chunking 70s fixed/silence |
-| `python scripts/triton_asr/run_batching_chunking_suite.py --run-240s` | Rerun thÃªm long-audio 240s fixed/silence |
-| `python scripts/triton_asr/run_batching_chunking_suite.py --dry-run --run-240s` | In command, khÃ´ng cháº¡y |
-| `python scripts/triton_asr/audit_batching_chunking_artifacts.py` | Xuáº¥t audit readiness cho batching/chunking artifacts |
+| `python scripts/triton_asr/run_batching_chunking_suite.py --run-240s` | Rerun thêm long-audio 240s fixed/silence |
+| `python scripts/triton_asr/run_batching_chunking_suite.py --dry-run --run-240s` | In command, không chạy |
+| `python scripts/triton_asr/audit_batching_chunking_artifacts.py` | Xuất audit readiness cho batching/chunking artifacts |
 
 ## 9. Hotword smoke benchmark 2026-06-05
 
@@ -444,7 +444,7 @@ Decision:
 Supported claim:
 
 ```text
-On a curated real-audio hotword benchmark built from Peopleâ€™s Speech baseline errors,
+On a curated real-audio hotword benchmark built from People’s Speech baseline errors,
 request-scoped hotword biasing improved selected hotword recall from 0.0% to 23.3%
 and reduced WER from 38.69% to 35.71%, with no false hotword insertions on a
 10-file LibriSpeech negative set.

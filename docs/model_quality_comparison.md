@@ -1,81 +1,81 @@
-﻿# So sÃ¡nh cháº¥t lÆ°á»£ng model
+# So sánh chất lượng model
 
-## CÃ¢u há»i cáº§n tráº£ lá»i
+## Câu hỏi cần trả lời
 
-Mentor há»i: cháº¥t lÆ°á»£ng ASR khi serve qua Triton cÃ³ giá»‘ng benchmark gá»‘c cá»§a model khÃ´ng?
+Mentor hỏi: chất lượng ASR khi serve qua Triton có giống benchmark gốc của model không?
 
-## Model Ä‘ang Ä‘Ã¡nh giÃ¡
+## Model đang đánh giá
 
 - Model: `csukuangfj/icefall-asr-librispeech-pruned-transducer-stateless7-2022-11-11`
-- Kiáº¿n trÃºc: Icefall Zipformer transducer, `pruned_transducer_stateless7`
-- Runtime hiá»‡n táº¡i: ONNX `encoder/decoder/joiner` + custom Python beam search trong Triton Python backend
-- Decode hiá»‡n táº¡i: custom modified beam-style transducer decode vá»›i `BEAM_SIZE=4`
+- Kiến trúc: Icefall Zipformer transducer, `pruned_transducer_stateless7`
+- Runtime hiện tại: ONNX `encoder/decoder/joiner` + custom Python beam search trong Triton Python backend
+- Decode hiện tại: custom modified beam-style transducer decode với `BEAM_SIZE=4`
 
-## Baseline gá»‘c tá»« Icefall
+## Baseline gốc từ Icefall
 
-Nguá»“n: `icefall/egs/librispeech/ASR/RESULTS.md`, má»¥c `pruned_transducer_stateless7 (zipformer)`.
+Nguồn: `icefall/egs/librispeech/ASR/RESULTS.md`, mục `pruned_transducer_stateless7 (zipformer)`.
 
-| CÃ¡ch decode | LibriSpeech test-clean WER | LibriSpeech test-other WER | Ghi chÃº |
+| Cách decode | LibriSpeech test-clean WER | LibriSpeech test-other WER | Ghi chú |
 | --- | ---: | ---: | --- |
 | greedy search | 2.17 | 5.23 | `--epoch 30 --avg 9 --max-duration 600` |
 | modified beam search | 2.15 | 5.20 | `--epoch 30 --avg 9 --max-duration 600` |
 | fast beam search | 2.15 | 5.22 | `--epoch 30 --avg 9 --max-duration 600` |
-| modified beam search + TransformerLM + LODR | 1.91 | 4.51 | CÃ³ thÃªm LM/LODR, khÃ´ng so trá»±c tiáº¿p vá»›i runtime hiá»‡n táº¡i |
+| modified beam search + TransformerLM + LODR | 1.91 | 4.51 | Có thêm LM/LODR, không so trực tiếp với runtime hiện tại |
 
-## Benchmark Triton hiá»‡n táº¡i
+## Benchmark Triton hiện tại
 
-### Benchmark Ä‘Ãºng domain: LibriSpeech
+### Benchmark đúng domain: LibriSpeech
 
-Nguá»“n:
+Nguồn:
 
 - `docs/archive/results/librispeech_test_clean_triton_wer_results.md`
 - `docs/archive/results/librispeech_test_other_triton_wer_results.md`
 
-Giáº£i thÃ­ch split:
+Giải thích split:
 
-- `test-clean`: táº­p test sáº¡ch hÆ¡n, audio rÃµ hÆ¡n, Ä‘iá»u kiá»‡n thu Ã¢m dá»… hÆ¡n. Split nÃ y dÃ¹ng Ä‘á»ƒ Ä‘o cháº¥t lÆ°á»£ng trong Ä‘iá»u kiá»‡n tÆ°Æ¡ng Ä‘á»‘i thuáº­n lá»£i.
-- `test-other`: táº­p test khÃ³ hÆ¡n, audio/giá»ng Ä‘á»c/Ä‘iá»u kiá»‡n thu Ã¢m phá»©c táº¡p hÆ¡n. Split nÃ y dÃ¹ng Ä‘á»ƒ kiá»ƒm tra Ä‘á»™ bá»n cá»§a model trong Ä‘iá»u kiá»‡n khÃ³ hÆ¡n.
+- `test-clean`: tập test sạch hơn, audio rõ hơn, điều kiện thu âm dễ hơn. Split này dùng để đo chất lượng trong điều kiện tương đối thuận lợi.
+- `test-other`: tập test khó hơn, audio/giọng đọc/điều kiện thu âm phức tạp hơn. Split này dùng để kiểm tra độ bền của model trong điều kiện khó hơn.
 
-VÃ¬ benchmark gá»‘c cá»§a Icefall cÃ´ng bá»‘ WER trÃªn cáº£ `test-clean` vÃ  `test-other`, pháº§n Triton cÅ©ng cháº¡y Ä‘Ãºng 2 split nÃ y Ä‘á»ƒ so sÃ¡nh cÃ´ng báº±ng.
+Vì benchmark gốc của Icefall công bố WER trên cả `test-clean` và `test-other`, phần Triton cũng chạy đúng 2 split này để so sánh công bằng.
 
-Giáº£i thÃ­ch cá»™t WER:
+Giải thích cột WER:
 
-- `Published WER`: WER gá»‘c do Icefall cÃ´ng bá»‘ trong `RESULTS.md` cho model pretrained. ÄÃ¢y lÃ  má»‘c tham chiáº¿u Ä‘á»ƒ biáº¿t model gá»‘c Ä‘áº¡t cháº¥t lÆ°á»£ng bao nhiÃªu khi cháº¡y theo pipeline benchmark cá»§a Icefall.
-- `Triton WER`: WER mÃ¬nh Ä‘o láº¡i khi serve cÃ¹ng model qua Triton, dÃ¹ng ONNX `encoder/decoder/joiner` vÃ  custom beam search trong Triton Python backend. ÄÃ¢y lÃ  káº¿t quáº£ thá»±c táº¿ cá»§a pipeline serving hiá»‡n táº¡i.
-- `ChÃªnh lá»‡ch`: hiá»‡u giá»¯a `Triton WER` vÃ  `Published WER`. GiÃ¡ trá»‹ cÃ ng gáº§n 0 thÃ¬ serving pipeline cÃ ng khá»›p vá»›i benchmark gá»‘c.
+- `Published WER`: WER gốc do Icefall công bố trong `RESULTS.md` cho model pretrained. Đây là mốc tham chiếu để biết model gốc đạt chất lượng bao nhiêu khi chạy theo pipeline benchmark của Icefall.
+- `Triton WER`: WER mình đo lại khi serve cùng model qua Triton, dùng ONNX `encoder/decoder/joiner` và custom beam search trong Triton Python backend. Đây là kết quả thực tế của pipeline serving hiện tại.
+- `Chênh lệch`: hiệu giữa `Triton WER` và `Published WER`. Giá trị càng gần 0 thì serving pipeline càng khớp với benchmark gốc.
 
-| Split | Sá»‘ file | Audio sec | Published WER | Triton WER | ChÃªnh lá»‡ch | CER | SER | RTF |
+| Split | Số file | Audio sec | Published WER | Triton WER | Chênh lệch | CER | SER | RTF |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | test-clean | 2620 | 19452.48 | 0.0215 | 0.021702 | +0.000202 | 0.007311 | 0.275573 | 0.0548 |
 | test-other | 2939 | 19229.57 | 0.0520 | 0.052156 | +0.000156 | 0.02312 | 0.456278 | 0.055 |
 
-Káº¿t luáº­n: cháº¥t lÆ°á»£ng cá»§a Ä‘Æ°á»ng serve Triton ONNX/custom beam search khá»›p ráº¥t sÃ¡t vá»›i baseline `modified beam search` cÃ´ng bá»‘ cá»§a Icefall trÃªn LibriSpeech.
+Kết luận: chất lượng của đường serve Triton ONNX/custom beam search khớp rất sát với baseline `modified beam search` công bố của Icefall trên LibriSpeech.
 
-### Benchmark khÃ¡c domain: People's Speech
+### Benchmark khác domain: People's Speech
 
-Nguá»“n: `docs/archive/results/peoples_speech_triton_wer_results.md`.
+Nguồn: `docs/archive/results/peoples_speech_triton_wer_results.md`.
 
-| Dataset | Sá»‘ file | Audio sec | WER | CER | SER | Word accuracy | RTF |
+| Dataset | Số file | Audio sec | WER | CER | SER | Word accuracy | RTF |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | People's Speech `clean/validation` subset | 50 | 274.932 | 0.357625 | 0.217822 | 1.0 | 0.708502 | 0.0376 |
 
-## Diá»…n giáº£i benchmark khÃ¡c domain
+## Diễn giải benchmark khác domain
 
-WER `35.76%` trÃªn People's Speech lÃ  benchmark tháº­t, nhÆ°ng khÃ´ng Ä‘Æ°á»£c so trá»±c tiáº¿p vá»›i WER `2.15%` trÃªn LibriSpeech test-clean.
+WER `35.76%` trên People's Speech là benchmark thật, nhưng không được so trực tiếp với WER `2.15%` trên LibriSpeech test-clean.
 
-LÃ½ do:
+Lý do:
 
-- Baseline gá»‘c Ä‘Æ°á»£c Ä‘o trÃªn LibriSpeech `test-clean` vÃ  `test-other`.
-- Peopleâ€™s Speech khÃ¡c domain: cÃ¡ch nÃ³i, cháº¥t lÆ°á»£ng thu Ã¢m, segmentation vÃ  quy Æ°á»›c transcript Ä‘á»u khÃ¡c.
-- Runtime hiá»‡n táº¡i khÃ´ng dÃ¹ng external LM/LODR.
-- Custom decode hiá»‡n táº¡i lÃ  Python/ONNX runtime, khÃ´ng pháº£i Ä‘Ãºng code path `decode.py` gá»‘c cá»§a Icefall.
+- Baseline gốc được đo trên LibriSpeech `test-clean` và `test-other`.
+- People’s Speech khác domain: cách nói, chất lượng thu âm, segmentation và quy ước transcript đều khác.
+- Runtime hiện tại không dùng external LM/LODR.
+- Custom decode hiện tại là Python/ONNX runtime, không phải đúng code path `decode.py` gốc của Icefall.
 
-## BÆ°á»›c tiáº¿p theo vá» cháº¥t lÆ°á»£ng
+## Bước tiếp theo về chất lượng
 
-So sÃ¡nh nghiÃªm tÃºc vá»›i model gá»‘c Ä‘Ã£ hoÃ n táº¥t trÃªn full LibriSpeech `test-clean` vÃ  `test-other`. CÃ¡c bÆ°á»›c cháº¥t lÆ°á»£ng tiáº¿p theo nÃªn lÃ :
+So sánh nghiêm túc với model gốc đã hoàn tất trên full LibriSpeech `test-clean` và `test-other`. Các bước chất lượng tiếp theo nên là:
 
-| BÆ°á»›c tiáº¿p theo | LÃ½ do |
+| Bước tiếp theo | Lý do |
 | --- | --- |
-| Cháº¡y láº¡i trÃªn GPU runtime | Container hiá»‡n chÆ°a tháº¥y NVIDIA driver, nÃªn latency Ä‘ang lÃ  CPU path |
-| Thá»­ model ASR tiáº¿ng Viá»‡t | Model hiá»‡n táº¡i lÃ  English LibriSpeech |
-| Giá»¯ benchmark Peopleâ€™s Speech | DÃ¹ng Ä‘á»ƒ kiá»ƒm tra Ä‘á»™ bá»n ngoÃ i domain |
+| Chạy lại trên GPU runtime | Container hiện chưa thấy NVIDIA driver, nên latency đang là CPU path |
+| Thử model ASR tiếng Việt | Model hiện tại là English LibriSpeech |
+| Giữ benchmark People’s Speech | Dùng để kiểm tra độ bền ngoài domain |
