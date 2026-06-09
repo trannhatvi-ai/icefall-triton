@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 import math
+import os
 import wave
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Sequence
 
 import kaldifeat
 import numpy as np
@@ -54,6 +56,46 @@ class HypothesisList:
         )
 
 
+@dataclass(frozen=True)
+class HotwordBias:
+    token_sequences: tuple[tuple[int, ...], ...]
+    score: float = 2.0
+    complete_score: float = 4.0
+
+    def score_tokens(self, tokens: Sequence[int]) -> float:
+        if not self.token_sequences:
+            return 0.0
+        best = 0.0
+        token_tuple = tuple(tokens)
+        for sequence in self.token_sequences:
+            match_len = suffix_prefix_match(token_tuple, sequence)
+            if match_len == 0:
+                continue
+            bonus = self.score * match_len
+            if match_len == len(sequence):
+                bonus += self.complete_score
+            best = max(best, bonus)
+        return best
+
+
+@dataclass(frozen=True)
+class TokenNgramLanguageModel:
+    ngram_scores: dict[tuple[int, ...], float]
+    order: int = 3
+    weight: float = 0.0
+
+    def score_tokens(self, tokens: Sequence[int]) -> float:
+        if not self.ngram_scores or self.weight == 0.0:
+            return 0.0
+        token_tuple = tuple(tokens)
+        max_order = min(self.order, len(token_tuple))
+        for length in range(max_order, 0, -1):
+            score = self.ngram_scores.get(token_tuple[-length:])
+            if score is not None:
+                return self.weight * score
+        return 0.0
+
+
 class CustomBeamTransducer:
     def __init__(
         self,
@@ -62,16 +104,30 @@ class CustomBeamTransducer:
         joiner_path: Path | str,
         tokens_path: Path | str,
         num_threads: int = 2,
+        static_hotwords: Sequence[str] | None = None,
+        hotword_score: float = 2.0,
+        hotword_complete_score: float = 4.0,
+        ngram_lm: TokenNgramLanguageModel | None = None,
     ) -> None:
         session_options = ort.SessionOptions()
         session_options.intra_op_num_threads = num_threads
         session_options.inter_op_num_threads = 1
-        providers = ["CPUExecutionProvider"]
+        providers = resolve_ort_providers()
 
         self.encoder = ort.InferenceSession(str(encoder_path), session_options, providers=providers)
         self.decoder = ort.InferenceSession(str(decoder_path), session_options, providers=providers)
         self.joiner = ort.InferenceSession(str(joiner_path), session_options, providers=providers)
         self.id_to_token = load_tokens(tokens_path)
+        self.token_to_id = {token: token_id for token_id, token in self.id_to_token.items()}
+        self.hotword_score = hotword_score
+        self.hotword_complete_score = hotword_complete_score
+        self.static_hotword_bias = build_hotword_bias(
+            static_hotwords or [],
+            self.token_to_id,
+            score=hotword_score,
+            complete_score=hotword_complete_score,
+        )
+        self.ngram_lm = ngram_lm or TokenNgramLanguageModel(ngram_scores={}, weight=0.0)
         self.fbank = make_fbank()
 
     def decode_samples(
@@ -81,6 +137,7 @@ class CustomBeamTransducer:
         beam_size: int = 4,
         temperature: float = 1.0,
         blank_penalty: float = 0.0,
+        hotwords: Sequence[str] | None = None,
     ) -> str:
         if sample_rate != 16000:
             raise ValueError(f"Expected 16 kHz audio, got {sample_rate}")
@@ -96,13 +153,39 @@ class CustomBeamTransducer:
             },
         )
         valid_frames = int(encoder_out_lens[0])
-        token_ids = self._modified_beam_search(
-            encoder_out[0, :valid_frames],
-            beam_size=beam_size,
-            temperature=temperature,
-            blank_penalty=blank_penalty,
-        )
+        hotword_bias = self._build_request_hotword_bias(hotwords)
+        if beam_size <= 1:
+            token_ids = self._greedy_search(
+                encoder_out[0, :valid_frames],
+                blank_penalty=blank_penalty,
+            )
+        else:
+            token_ids = self._modified_beam_search(
+                encoder_out[0, :valid_frames],
+                beam_size=beam_size,
+                temperature=temperature,
+                blank_penalty=blank_penalty,
+                hotword_bias=hotword_bias,
+                ngram_lm=self.ngram_lm,
+            )
         return token_ids_to_text(token_ids, self.id_to_token)
+
+    def _build_request_hotword_bias(self, hotwords: Sequence[str] | None) -> HotwordBias:
+        if not hotwords:
+            return self.static_hotword_bias
+        merged = list(self.static_hotword_bias.token_sequences)
+        request_bias = build_hotword_bias(
+            hotwords,
+            self.token_to_id,
+            score=self.hotword_score,
+            complete_score=self.hotword_complete_score,
+        )
+        merged.extend(request_bias.token_sequences)
+        return HotwordBias(
+            token_sequences=tuple(dict.fromkeys(merged)),
+            score=self.hotword_score,
+            complete_score=self.hotword_complete_score,
+        )
 
     def _compute_features(self, samples: np.ndarray) -> np.ndarray:
         samples = np.asarray(samples, dtype=np.float32)
@@ -115,6 +198,8 @@ class CustomBeamTransducer:
         beam_size: int,
         temperature: float,
         blank_penalty: float,
+        hotword_bias: HotwordBias,
+        ngram_lm: TokenNgramLanguageModel,
     ) -> list[int]:
         active = HypothesisList()
         active.add(Hypothesis(tokens=(-1, BLANK_ID), log_prob=0.0))
@@ -154,11 +239,38 @@ class CustomBeamTransducer:
                 new_tokens = hyp.tokens
                 if token not in (BLANK_ID, UNK_ID):
                     new_tokens = hyp.tokens + (token,)
-                next_active.add(Hypothesis(tokens=new_tokens, log_prob=float(scores[flat_index])))
+                score = float(scores[flat_index])
+                if token not in (BLANK_ID, UNK_ID):
+                    score += hotword_bias.score_tokens(new_tokens[CONTEXT_SIZE:])
+                    score += ngram_lm.score_tokens(new_tokens[CONTEXT_SIZE:])
+                next_active.add(Hypothesis(tokens=new_tokens, log_prob=score))
             active = next_active
 
         best = active.best()
         return [t for t in best.tokens[CONTEXT_SIZE:] if t not in (BLANK_ID, UNK_ID)]
+
+    def _greedy_search(
+        self,
+        encoder_out: np.ndarray,
+        blank_penalty: float,
+    ) -> list[int]:
+        hyp = [-1, BLANK_ID]
+        for frame in encoder_out:
+            decoder_input = np.array([hyp[-CONTEXT_SIZE:]], dtype=np.int64)
+            decoder_out = self.decoder.run(None, {"y": decoder_input})[0]
+            logits = self.joiner.run(
+                None,
+                {
+                    "encoder_out": frame[None, :].astype(np.float32),
+                    "decoder_out": decoder_out.astype(np.float32),
+                },
+            )[0]
+            if blank_penalty:
+                logits[:, BLANK_ID] -= blank_penalty
+            token = int(np.argmax(logits[0]))
+            if token not in (BLANK_ID, UNK_ID):
+                hyp.append(token)
+        return [t for t in hyp[CONTEXT_SIZE:] if t not in (BLANK_ID, UNK_ID)]
 
 
 def make_fbank() -> kaldifeat.Fbank:
@@ -170,6 +282,19 @@ def make_fbank() -> kaldifeat.Fbank:
     return kaldifeat.Fbank(opts)
 
 
+def resolve_ort_providers() -> list[str]:
+    requested = [
+        provider.strip()
+        for provider in os.environ.get("ORT_PROVIDERS", "CPUExecutionProvider").split(",")
+        if provider.strip()
+    ]
+    available = set(ort.get_available_providers())
+    selected = [provider for provider in requested if provider in available]
+    if selected:
+        return selected
+    return ["CPUExecutionProvider"]
+
+
 def load_tokens(path: Path | str) -> dict[int, str]:
     ans: dict[int, str] = {}
     for line in Path(path).read_text(encoding="utf-8").splitlines():
@@ -178,6 +303,128 @@ def load_tokens(path: Path | str) -> dict[int, str]:
         token, token_id = line.rsplit(maxsplit=1)
         ans[int(token_id)] = token
     return ans
+
+
+def load_hotwords(path: Path | str | None) -> list[str]:
+    if path is None:
+        return []
+    hotword_path = Path(path)
+    if not hotword_path.is_file():
+        return []
+    hotwords: list[str] = []
+    for line in hotword_path.read_text(encoding="utf-8").splitlines():
+        value = line.split("#", 1)[0].strip()
+        if value:
+            hotwords.append(value)
+    return hotwords
+
+
+def load_token_ngram_lm(path: Path | str | None, weight: float | None = None) -> TokenNgramLanguageModel:
+    if path is None:
+        return TokenNgramLanguageModel(ngram_scores={}, weight=0.0)
+    lm_path = Path(path)
+    if not lm_path.is_file():
+        return TokenNgramLanguageModel(ngram_scores={}, weight=0.0)
+    payload = json.loads(lm_path.read_text(encoding="utf-8"))
+    configured_weight = float(payload.get("weight", 0.0))
+    return TokenNgramLanguageModel(
+        ngram_scores={
+            tuple(int(item) for item in key.split()): float(value)
+            for key, value in payload.get("ngram_scores", {}).items()
+        },
+        order=int(payload.get("order", 3)),
+        weight=configured_weight if weight is None else weight,
+    )
+
+
+def save_token_ngram_lm(lm: TokenNgramLanguageModel, path: Path | str) -> None:
+    payload = {
+        "order": lm.order,
+        "weight": lm.weight,
+        "ngram_scores": {
+            " ".join(str(token_id) for token_id in key): value
+            for key, value in sorted(lm.ngram_scores.items())
+        },
+    }
+    Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def build_token_ngram_lm(
+    lines: Sequence[str],
+    token_to_id: dict[str, int],
+    order: int = 3,
+    weight: float = 0.8,
+) -> TokenNgramLanguageModel:
+    counts: dict[tuple[int, ...], int] = {}
+    for line in lines:
+        token_ids = tokenize_hotword(line, token_to_id)
+        for index in range(len(token_ids)):
+            for length in range(1, min(order, index + 1) + 1):
+                key = tuple(token_ids[index + 1 - length : index + 1])
+                counts[key] = counts.get(key, 0) + 1
+    scores = {
+        key: math.log1p(count) * len(key)
+        for key, count in counts.items()
+    }
+    return TokenNgramLanguageModel(ngram_scores=scores, order=order, weight=weight)
+
+
+def build_hotword_bias(
+    hotwords: Sequence[str],
+    token_to_id: dict[str, int],
+    score: float = 2.0,
+    complete_score: float = 4.0,
+) -> HotwordBias:
+    sequences = []
+    for hotword in hotwords:
+        token_ids = tokenize_hotword(hotword, token_to_id)
+        if token_ids:
+            sequences.append(tuple(token_ids))
+    return HotwordBias(
+        token_sequences=tuple(dict.fromkeys(sequences)),
+        score=score,
+        complete_score=complete_score,
+    )
+
+
+def tokenize_hotword(hotword: str, token_to_id: dict[str, int]) -> list[int]:
+    normalized = " ".join(hotword.upper().split())
+    if not normalized:
+        return []
+    marker = infer_word_marker(token_to_id)
+    piece_text = marker + normalized.replace(" ", marker)
+    return greedy_piece_tokenize(piece_text, token_to_id)
+
+
+def infer_word_marker(token_to_id: dict[str, int]) -> str:
+    for piece in token_to_id:
+        if piece.endswith("THE") and len(piece) > 3:
+            return piece[: -len("THE")]
+    for piece in token_to_id:
+        if piece.endswith("A") and len(piece) > 1:
+            return piece[: -len("A")]
+    return " "
+
+
+def greedy_piece_tokenize(text: str, token_to_id: dict[str, int]) -> list[int]:
+    token_ids: list[int] = []
+    index = 0
+    pieces = sorted(token_to_id, key=len, reverse=True)
+    while index < len(text):
+        match = next((piece for piece in pieces if text.startswith(piece, index)), None)
+        if match is None:
+            return []
+        token_ids.append(token_to_id[match])
+        index += len(match)
+    return token_ids
+
+
+def suffix_prefix_match(tokens: tuple[int, ...], sequence: tuple[int, ...]) -> int:
+    max_len = min(len(tokens), len(sequence))
+    for length in range(max_len, 0, -1):
+        if tokens[-length:] == sequence[:length]:
+            return length
+    return 0
 
 
 def token_ids_to_text(token_ids: list[int], id_to_token: dict[int, str]) -> str:
@@ -214,6 +461,7 @@ def decode_wav(
     tokens_path: Path | str,
     wav_path: Path | str,
     beam_size: int = 4,
+    hotwords: Sequence[str] | None = None,
 ) -> str:
     samples, sample_rate = read_wav(wav_path)
     recognizer = CustomBeamTransducer(
@@ -222,4 +470,4 @@ def decode_wav(
         joiner_path=joiner_path,
         tokens_path=tokens_path,
     )
-    return recognizer.decode_samples(samples, sample_rate, beam_size=beam_size)
+    return recognizer.decode_samples(samples, sample_rate, beam_size=beam_size, hotwords=hotwords)

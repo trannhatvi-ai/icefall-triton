@@ -20,10 +20,18 @@ ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 7860
 TARGET_SAMPLE_RATE = 16000
+DEFAULT_REFERENCE_MANIFEST = ROOT / "models/peoples_speech_eval/clean_validation_50/manifest_wav.jsonl"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.triton_asr.client_beam_triton import infer_file, load_wav_for_triton
+from scripts.triton_asr.benchmark_wer import (
+    char_error_counts,
+    derived_char_metrics,
+    derived_word_metrics,
+    normalize_text,
+    word_error_counts,
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -32,13 +40,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--triton-url", default="localhost:8001")
     parser.add_argument("--model-name", default="transducer")
+    parser.add_argument("--reference-manifest", type=Path, default=DEFAULT_REFERENCE_MANIFEST)
     return parser.parse_args()
 
 
 class DemoState:
-    def __init__(self, triton_url: str, model_name: str) -> None:
+    def __init__(self, triton_url: str, model_name: str, references: dict[str, str]) -> None:
         self.triton_url = triton_url
         self.model_name = model_name
+        self.references = references
 
 
 def make_handler(state: DemoState) -> type[BaseHTTPRequestHandler]:
@@ -121,6 +131,9 @@ def make_handler(state: DemoState) -> type[BaseHTTPRequestHandler]:
 
             latency_ms = float(result["latency_ms"])
             realtime_factor = float(result["realtime_factor"])
+            reference = state.references.get(original_name)
+            accuracy = compute_accuracy(reference, str(result["transcript"])) if reference else None
+            diff = word_diff(reference, str(result["transcript"])) if reference else None
             return {
                 "ok": True,
                 "file_name": original_name,
@@ -134,6 +147,9 @@ def make_handler(state: DemoState) -> type[BaseHTTPRequestHandler]:
                 "realtime_factor": round(realtime_factor, 4),
                 "speedup": round(1.0 / realtime_factor, 2) if realtime_factor > 0 else None,
                 "transcript": result["transcript"],
+                "reference": reference,
+                "accuracy": accuracy,
+                "word_diff": diff,
             }
 
         def send_json(self, payload: dict[str, object], status: HTTPStatus = HTTPStatus.OK) -> None:
@@ -160,6 +176,88 @@ def make_handler(state: DemoState) -> type[BaseHTTPRequestHandler]:
 
 class ClientError(Exception):
     pass
+
+
+def load_references(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+    references: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        item = json.loads(line)
+        audio_name = Path(str(item["audio_path"]).replace("\\", "/")).name
+        references[audio_name] = str(item["reference"])
+    return references
+
+
+def compute_accuracy(reference: str, hypothesis: str) -> dict[str, object]:
+    word_counts = word_error_counts(reference, hypothesis)
+    char_counts = char_error_counts(reference, hypothesis)
+    exact_match = normalize_text(reference) == normalize_text(hypothesis)
+    word_metrics = derived_word_metrics(word_counts, exact_match=exact_match)
+    char_metrics = derived_char_metrics(char_counts)
+    return {
+        **word_counts,
+        **word_metrics,
+        **char_counts,
+        **char_metrics,
+        "sentence_error_rate": 0.0 if exact_match else 1.0,
+        "exact_match_rate": 1.0 if exact_match else 0.0,
+    }
+
+
+def word_diff(reference: str, hypothesis: str) -> list[dict[str, object]]:
+    ref_words = normalize_text(reference).split()
+    hyp_words = normalize_text(hypothesis).split()
+    ref_len = len(ref_words)
+    hyp_len = len(hyp_words)
+    distances = [[0] * (hyp_len + 1) for _ in range(ref_len + 1)]
+    backtrace: list[list[str | None]] = [[None] * (hyp_len + 1) for _ in range(ref_len + 1)]
+
+    for i in range(1, ref_len + 1):
+        distances[i][0] = i
+        backtrace[i][0] = "deletion"
+    for j in range(1, hyp_len + 1):
+        distances[0][j] = j
+        backtrace[0][j] = "insertion"
+
+    for i in range(1, ref_len + 1):
+        for j in range(1, hyp_len + 1):
+            if ref_words[i - 1] == hyp_words[j - 1]:
+                candidates = [(distances[i - 1][j - 1], "hit")]
+            else:
+                candidates = [(distances[i - 1][j - 1] + 1, "substitution")]
+            candidates.extend(
+                [
+                    (distances[i][j - 1] + 1, "insertion"),
+                    (distances[i - 1][j] + 1, "deletion"),
+                ]
+            )
+            distances[i][j], backtrace[i][j] = min(candidates, key=lambda item: item[0])
+
+    items: list[dict[str, object]] = []
+    i = ref_len
+    j = hyp_len
+    while i > 0 or j > 0:
+        operation = backtrace[i][j]
+        if operation == "hit":
+            items.append({"type": "hit", "ref": ref_words[i - 1], "hyp": hyp_words[j - 1]})
+            i -= 1
+            j -= 1
+        elif operation == "substitution":
+            items.append({"type": "substitution", "ref": ref_words[i - 1], "hyp": hyp_words[j - 1]})
+            i -= 1
+            j -= 1
+        elif operation == "insertion":
+            items.append({"type": "insertion", "ref": None, "hyp": hyp_words[j - 1]})
+            j -= 1
+        elif operation == "deletion":
+            items.append({"type": "deletion", "ref": ref_words[i - 1], "hyp": None})
+            i -= 1
+        else:
+            break
+    return list(reversed(items))
 
 
 def convert_wav_to_required_format(source: Path, target: Path) -> None:
@@ -273,13 +371,14 @@ HTML_PAGE = """<!doctype html>
     }
     .layout {
       display: grid;
-      grid-template-columns: 360px 1fr;
+      grid-template-columns: 360px minmax(0, 1fr);
       gap: 22px;
       align-items: start;
     }
     section {
       border-top: 2px solid var(--line);
       padding-top: 14px;
+      min-width: 0;
     }
     h2 {
       margin: 0 0 12px;
@@ -335,6 +434,27 @@ HTML_PAGE = """<!doctype html>
       line-height: 1.45;
       margin: 12px 0 0;
     }
+    .audio-preview {
+      width: 100%;
+      display: grid;
+      gap: 8px;
+      justify-items: stretch;
+      border-top: 2px solid var(--line);
+      padding-top: 12px;
+    }
+    .audio-preview span {
+      font: 700 11px "Courier New", monospace;
+      color: var(--muted);
+      text-transform: uppercase;
+      overflow-wrap: anywhere;
+    }
+    audio {
+      width: 100%;
+      height: 40px;
+    }
+    [hidden] {
+      display: none !important;
+    }
     .metrics {
       display: grid;
       grid-template-columns: repeat(4, minmax(120px, 1fr));
@@ -360,6 +480,29 @@ HTML_PAGE = """<!doctype html>
       line-height: 1;
       overflow-wrap: anywhere;
     }
+    .accuracy {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(120px, 1fr));
+      gap: 12px;
+      margin: 0 0 22px;
+    }
+    .reference {
+      border-left: 8px solid var(--line);
+      background: var(--panel);
+      padding: 14px 16px;
+      margin-bottom: 18px;
+      font-size: 18px;
+      line-height: 1.3;
+      overflow-wrap: anywhere;
+      max-width: 100%;
+    }
+    .reference span {
+      display: block;
+      font: 700 11px "Courier New", monospace;
+      color: var(--muted);
+      text-transform: uppercase;
+      margin-bottom: 8px;
+    }
     .transcript {
       border-left: 8px solid var(--accent);
       background: var(--panel);
@@ -367,6 +510,25 @@ HTML_PAGE = """<!doctype html>
       min-height: 180px;
       font-size: 30px;
       line-height: 1.18;
+      overflow-wrap: anywhere;
+      max-width: 100%;
+    }
+    .word {
+      display: inline-block;
+      margin: 0 7px 8px 0;
+      text-decoration-thickness: 3px;
+      text-underline-offset: 5px;
+    }
+    .word-error {
+      color: var(--accent-2);
+      text-decoration-line: underline;
+      text-decoration-color: var(--accent-2);
+    }
+    .word-missing {
+      color: var(--accent-2);
+      opacity: .82;
+      border: 1px solid var(--accent-2);
+      padding: 0 4px;
     }
     .bar {
       height: 14px;
@@ -384,7 +546,10 @@ HTML_PAGE = """<!doctype html>
     pre {
       margin: 14px 0 0;
       padding: 14px;
-      overflow: auto;
+      max-width: 100%;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
       background: #111;
       color: #f7f2e8;
       font: 12px/1.45 "Courier New", monospace;
@@ -396,6 +561,7 @@ HTML_PAGE = """<!doctype html>
     @media (max-width: 860px) {
       header, .layout { grid-template-columns: 1fr; }
       .metrics { grid-template-columns: repeat(2, minmax(120px, 1fr)); }
+      .accuracy { grid-template-columns: repeat(2, minmax(120px, 1fr)); }
       .transcript { font-size: 23px; }
     }
   </style>
@@ -412,6 +578,10 @@ HTML_PAGE = """<!doctype html>
         <form id="form" class="drop">
           <strong>Drop one WAV</strong>
           <input id="audio" name="audio" type="file" accept=".wav,audio/wav" required>
+          <div id="audioPreview" class="audio-preview" hidden>
+            <span id="selectedFile">No file selected</span>
+            <audio id="player" controls preload="metadata"></audio>
+          </div>
           <div class="actions">
             <button id="submit" type="submit" data-convert="0">Run Triton ASR</button>
             <button id="convertSubmit" class="secondary" type="submit" data-convert="1">Convert to 16 kHz + Run</button>
@@ -429,7 +599,15 @@ HTML_PAGE = """<!doctype html>
         </div>
         <h2>Realtime Factor</h2>
         <div class="bar"><div id="rtfbar"></div></div>
+        <h2>Accuracy</h2>
+        <div class="accuracy">
+          <div class="metric"><span>WER</span><strong id="wer">--</strong></div>
+          <div class="metric"><span>CER</span><strong id="cer">--</strong></div>
+          <div class="metric"><span>SER</span><strong id="ser">--</strong></div>
+        </div>
+        <div id="reference" class="reference" hidden><span>Reference transcript</span><div id="referenceText"></div></div>
         <div id="transcript" class="transcript">Upload audio to see the transcript.</div>
+        <p class="hint">Red underline marks predicted words that differ from the reference. Boxed red words are missing reference words.</p>
         <pre id="raw">{}</pre>
       </section>
     </div>
@@ -439,16 +617,46 @@ HTML_PAGE = """<!doctype html>
     const button = document.getElementById('submit');
     const convertButton = document.getElementById('convertSubmit');
     const fields = {
+      audioInput: document.getElementById('audio'),
+      audioPreview: document.getElementById('audioPreview'),
+      player: document.getElementById('player'),
+      selectedFile: document.getElementById('selectedFile'),
       latency: document.getElementById('latency'),
       rtf: document.getElementById('rtf'),
       speed: document.getElementById('speed'),
       duration: document.getElementById('duration'),
+      wer: document.getElementById('wer'),
+      cer: document.getElementById('cer'),
+      ser: document.getElementById('ser'),
+      reference: document.getElementById('reference'),
+      referenceText: document.getElementById('referenceText'),
       transcript: document.getElementById('transcript'),
       raw: document.getElementById('raw'),
       rtfbar: document.getElementById('rtfbar')
     };
 
     let convertUpload = '0';
+    let previewUrl = null;
+
+    fields.audioInput.addEventListener('change', () => {
+      const file = fields.audioInput.files && fields.audioInput.files[0];
+      if (previewUrl) {
+        URL.revokeObjectURL(previewUrl);
+        previewUrl = null;
+      }
+      if (!file) {
+        fields.audioPreview.hidden = true;
+        fields.player.removeAttribute('src');
+        fields.selectedFile.textContent = 'No file selected';
+        return;
+      }
+      previewUrl = URL.createObjectURL(file);
+      fields.player.src = previewUrl;
+      fields.player.load();
+      fields.selectedFile.textContent = `${file.name} - ${(file.size / 1024).toFixed(1)} KB`;
+      fields.audioPreview.hidden = false;
+    });
+
     form.addEventListener('click', (event) => {
       if (event.target && event.target.dataset && event.target.dataset.convert) {
         convertUpload = event.target.dataset.convert;
@@ -475,7 +683,21 @@ HTML_PAGE = """<!doctype html>
         fields.speed.textContent = `${payload.speedup}x`;
         fields.duration.textContent = `${payload.duration_sec}s`;
         fields.rtfbar.style.width = `${Math.min(100, Math.max(2, payload.realtime_factor * 100))}%`;
+        if (payload.accuracy) {
+          fields.wer.textContent = payload.accuracy.wer.toFixed(3);
+          fields.cer.textContent = payload.accuracy.cer.toFixed(3);
+          fields.ser.textContent = payload.accuracy.sentence_error_rate.toFixed(1);
+          fields.referenceText.textContent = payload.reference || '';
+          fields.reference.hidden = false;
+        } else {
+          fields.wer.textContent = '--';
+          fields.cer.textContent = '--';
+          fields.ser.textContent = '--';
+          fields.reference.hidden = true;
+          fields.referenceText.textContent = '';
+        }
         fields.transcript.textContent = payload.transcript || '(empty transcript)';
+        renderTranscript(payload);
       } catch (error) {
         fields.transcript.classList.add('error');
         fields.transcript.textContent = error.message;
@@ -487,6 +709,30 @@ HTML_PAGE = """<!doctype html>
         convertUpload = '0';
       }
     });
+
+    function renderTranscript(payload) {
+      fields.transcript.textContent = '';
+      if (!payload.word_diff) {
+        fields.transcript.textContent = payload.transcript || '(empty transcript)';
+        return;
+      }
+      for (const item of payload.word_diff) {
+        const span = document.createElement('span');
+        span.className = 'word';
+        if (item.type === 'hit') {
+          span.textContent = item.hyp;
+        } else if (item.type === 'deletion') {
+          span.textContent = item.ref;
+          span.classList.add('word-missing');
+          span.title = 'Missing word from reference';
+        } else {
+          span.textContent = item.hyp;
+          span.classList.add('word-error');
+          span.title = item.type === 'substitution' ? `Expected: ${item.ref}` : 'Extra inserted word';
+        }
+        fields.transcript.appendChild(span);
+      }
+    }
   </script>
 </body>
 </html>
@@ -495,11 +741,13 @@ HTML_PAGE = """<!doctype html>
 
 def main() -> None:
     args = parse_args()
-    state = DemoState(triton_url=args.triton_url, model_name=args.model_name)
+    references = load_references(args.reference_manifest)
+    state = DemoState(triton_url=args.triton_url, model_name=args.model_name, references=references)
     handler = make_handler(state)
     server = ThreadingHTTPServer((args.host, args.port), handler)
     print(f"Serving local ASR demo at http://{args.host}:{args.port}")
     print(f"Triton gRPC target: {args.triton_url}, model: {args.model_name}")
+    print(f"Loaded {len(references)} reference transcripts from {args.reference_manifest}")
     server.serve_forever()
 
 

@@ -24,6 +24,17 @@ input [
     name: "SAMPLE_RATE"
     data_type: TYPE_INT32
     dims: [ 1 ]
+  }},
+  {{
+    name: "AUDIO_LENGTH"
+    data_type: TYPE_INT32
+    dims: [ 1 ]
+  }},
+  {{
+    name: "HOTWORDS"
+    data_type: TYPE_STRING
+    dims: [ -1 ]
+    optional: true
   }}
 ]
 
@@ -43,8 +54,108 @@ parameters [
   {{
     key: "NUM_THREADS"
     value: {{ string_value: "{num_threads}" }}
+  }},
+  {{
+    key: "HOTWORDS_FILE"
+    value: {{ string_value: "{hotwords_file}" }}
+  }},
+  {{
+    key: "HOTWORD_SCORE"
+    value: {{ string_value: "{hotword_score}" }}
+  }},
+  {{
+    key: "HOTWORD_COMPLETE_SCORE"
+    value: {{ string_value: "{hotword_complete_score}" }}
+  }},
+  {{
+    key: "NGRAM_LM_FILE"
+    value: {{ string_value: "{ngram_lm_file}" }}
+  }},
+  {{
+    key: "NGRAM_LM_WEIGHT"
+    value: {{ string_value: "{ngram_lm_weight}" }}
   }}
 ]
+
+instance_group [
+  {{
+    kind: KIND_CPU
+  }}
+]
+"""
+
+
+DYNAMIC_CONFIG_TEMPLATE = """name: "transducer_dynamic"
+backend: "python"
+max_batch_size: 16
+
+input [
+  {{
+    name: "AUDIO"
+    data_type: TYPE_FP32
+    dims: [ -1 ]
+  }},
+  {{
+    name: "SAMPLE_RATE"
+    data_type: TYPE_INT32
+    dims: [ 1 ]
+  }},
+  {{
+    name: "AUDIO_LENGTH"
+    data_type: TYPE_INT32
+    dims: [ 1 ]
+  }},
+  {{
+    name: "HOTWORDS"
+    data_type: TYPE_STRING
+    dims: [ -1 ]
+    optional: true
+  }}
+]
+
+output [
+  {{
+    name: "TRANSCRIPT"
+    data_type: TYPE_STRING
+    dims: [ 1 ]
+  }}
+]
+
+parameters [
+  {{
+    key: "BEAM_SIZE"
+    value: {{ string_value: "{beam_size}" }}
+  }},
+  {{
+    key: "NUM_THREADS"
+    value: {{ string_value: "{num_threads}" }}
+  }},
+  {{
+    key: "HOTWORDS_FILE"
+    value: {{ string_value: "{hotwords_file}" }}
+  }},
+  {{
+    key: "HOTWORD_SCORE"
+    value: {{ string_value: "{hotword_score}" }}
+  }},
+  {{
+    key: "HOTWORD_COMPLETE_SCORE"
+    value: {{ string_value: "{hotword_complete_score}" }}
+  }},
+  {{
+    key: "NGRAM_LM_FILE"
+    value: {{ string_value: "{ngram_lm_file}" }}
+  }},
+  {{
+    key: "NGRAM_LM_WEIGHT"
+    value: {{ string_value: "{ngram_lm_weight}" }}
+  }}
+]
+
+dynamic_batching {{
+  preferred_batch_size: [ 2, 4, 8, 16 ]
+  max_queue_delay_microseconds: 100000
+}}
 
 instance_group [
   {{
@@ -67,23 +178,36 @@ extra_site = os.environ.get("TRITON_ASR_EXTRA_SITE")
 if extra_site and extra_site not in sys.path:
     sys.path.append(extra_site)
 
-from custom_beam_decode import CustomBeamTransducer
+from custom_beam_decode import CustomBeamTransducer, load_hotwords, load_token_ngram_lm
 
 
 class TritonPythonModel:
     def initialize(self, args):
         self.model_config = json.loads(args["model_config"])
         params = self.model_config.get("parameters", {})
-        self.beam_size = int(params.get("BEAM_SIZE", {}).get("string_value", "4"))
+        self.beam_size = int(os.environ.get("TRITON_ASR_BEAM_SIZE", params.get("BEAM_SIZE", {}).get("string_value", "4")))
         self.num_threads = int(params.get("NUM_THREADS", {}).get("string_value", "2"))
+        self.hotword_score = float(os.environ.get("TRITON_ASR_HOTWORD_SCORE", params.get("HOTWORD_SCORE", {}).get("string_value", "2.0")))
+        self.hotword_complete_score = float(os.environ.get("TRITON_ASR_HOTWORD_COMPLETE_SCORE", params.get("HOTWORD_COMPLETE_SCORE", {}).get("string_value", "4.0")))
+        self.ngram_lm_weight = float(os.environ.get("TRITON_ASR_NGRAM_LM_WEIGHT", params.get("NGRAM_LM_WEIGHT", {}).get("string_value", "0.0")))
 
         model_dir = os.path.dirname(__file__)
+        configured_hotwords = os.environ.get("TRITON_ASR_HOTWORDS_FILE", params.get("HOTWORDS_FILE", {}).get("string_value", ""))
+        hotwords_file = configured_hotwords or os.path.join(model_dir, "hotwords.txt")
+        static_hotwords = load_hotwords(hotwords_file)
+        configured_ngram_lm = os.environ.get("TRITON_ASR_NGRAM_LM_FILE", params.get("NGRAM_LM_FILE", {}).get("string_value", ""))
+        ngram_lm_file = configured_ngram_lm or os.path.join(model_dir, "ngram_lm.json")
+        ngram_lm = load_token_ngram_lm(ngram_lm_file, weight=self.ngram_lm_weight)
         self.recognizer = CustomBeamTransducer(
             encoder_path=os.path.join(model_dir, "encoder.onnx"),
             decoder_path=os.path.join(model_dir, "decoder.onnx"),
             joiner_path=os.path.join(model_dir, "joiner.onnx"),
             tokens_path=os.path.join(model_dir, "tokens.txt"),
             num_threads=self.num_threads,
+            static_hotwords=static_hotwords,
+            hotword_score=self.hotword_score,
+            hotword_complete_score=self.hotword_complete_score,
+            ngram_lm=ngram_lm,
         )
 
     def execute(self, requests):
@@ -92,17 +216,25 @@ class TritonPythonModel:
             try:
                 audio = pb_utils.get_input_tensor_by_name(request, "AUDIO").as_numpy()
                 sample_rate = pb_utils.get_input_tensor_by_name(request, "SAMPLE_RATE").as_numpy()
+                audio_length_tensor = pb_utils.get_input_tensor_by_name(request, "AUDIO_LENGTH")
+                audio_length = audio_length_tensor.as_numpy() if audio_length_tensor is not None else None
+                hotwords_tensor = pb_utils.get_input_tensor_by_name(request, "HOTWORDS")
+                request_hotwords = self._decode_hotwords(hotwords_tensor.as_numpy()) if hotwords_tensor is not None else None
 
-                audio = np.asarray(audio, dtype=np.float32).reshape(-1)
-                sr = int(np.asarray(sample_rate).reshape(-1)[0])
-                transcript = self.recognizer.decode_samples(
-                    audio,
-                    sr,
-                    beam_size=self.beam_size,
-                )
+                audio_items = self._split_audio_batch(audio, audio_length)
+                sample_rates = self._split_sample_rates(sample_rate, len(audio_items))
+                transcripts = [
+                    self.recognizer.decode_samples(
+                        audio_item,
+                        sample_rates[index],
+                        beam_size=self.beam_size,
+                        hotwords=request_hotwords,
+                    )
+                    for index, audio_item in enumerate(audio_items)
+                ]
                 out = pb_utils.Tensor(
                     "TRANSCRIPT",
-                    np.array([transcript.encode("utf-8")], dtype=object),
+                    self._format_transcript_output(transcripts, audio),
                 )
                 responses.append(pb_utils.InferenceResponse(output_tensors=[out]))
             except Exception as exc:
@@ -113,6 +245,63 @@ class TritonPythonModel:
                     )
                 )
         return responses
+
+    @staticmethod
+    def _split_audio_batch(audio, audio_length=None):
+        audio = np.asarray(audio, dtype=np.float32)
+        lengths = TritonPythonModel._split_audio_lengths(audio_length, audio.shape[0] if audio.ndim > 1 else 1)
+        if audio.ndim <= 1:
+            flat = audio.reshape(-1)
+            return [flat[: min(lengths[0], flat.shape[0])]]
+        items = []
+        for index in range(audio.shape[0]):
+            flat = audio[index].reshape(-1)
+            items.append(flat[: min(lengths[index], flat.shape[0])])
+        return items
+
+    @staticmethod
+    def _split_audio_lengths(audio_length, batch_size):
+        if audio_length is None:
+            return [2**31 - 1] * batch_size
+        values = np.asarray(audio_length).reshape(-1)
+        if values.size == 0:
+            return [2**31 - 1] * batch_size
+        if values.size == 1:
+            return [int(values[0])] * batch_size
+        if values.size < batch_size:
+            raise ValueError(f"AUDIO_LENGTH has {values.size} values for batch_size={batch_size}")
+        return [int(value) for value in values[:batch_size]]
+
+    @staticmethod
+    def _split_sample_rates(sample_rate, batch_size):
+        values = np.asarray(sample_rate).reshape(-1)
+        if values.size == 0:
+            raise ValueError("SAMPLE_RATE is empty")
+        if values.size == 1:
+            return [int(values[0])] * batch_size
+        if values.size < batch_size:
+            raise ValueError(f"SAMPLE_RATE has {values.size} values for batch_size={batch_size}")
+        return [int(value) for value in values[:batch_size]]
+
+    @staticmethod
+    def _format_transcript_output(transcripts, original_audio):
+        encoded = [text.encode("utf-8") for text in transcripts]
+        if np.asarray(original_audio).ndim <= 1:
+            return np.array(encoded, dtype=object)
+        return np.array([[value] for value in encoded], dtype=object)
+
+    @staticmethod
+    def _decode_hotwords(value):
+        hotwords = []
+        for item in np.asarray(value).reshape(-1):
+            if isinstance(item, bytes):
+                text = item.decode("utf-8")
+            else:
+                text = str(item)
+            text = text.strip()
+            if text:
+                hotwords.append(text)
+        return hotwords or None
 '''
 
 
@@ -122,6 +311,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     parser.add_argument("--beam-size", type=int, default=4)
     parser.add_argument("--num-threads", type=int, default=2)
+    parser.add_argument("--hotwords-file", type=Path, help="Static hotword list copied into each Triton model directory.")
+    parser.add_argument("--hotword-score", type=float, default=2.0)
+    parser.add_argument("--hotword-complete-score", type=float, default=4.0)
+    parser.add_argument("--ngram-lm-file", type=Path, help="Token n-gram LM JSON copied into each Triton model directory.")
+    parser.add_argument("--ngram-lm-weight", type=float, default=0.0)
     parser.add_argument("--overwrite", action="store_true")
     return parser.parse_args()
 
@@ -135,6 +329,11 @@ def main() -> None:
         output_dir=args.output_dir,
         beam_size=args.beam_size,
         num_threads=args.num_threads,
+        hotwords_file=args.hotwords_file,
+        hotword_score=args.hotword_score,
+        hotword_complete_score=args.hotword_complete_score,
+        ngram_lm_file=args.ngram_lm_file,
+        ngram_lm_weight=args.ngram_lm_weight,
     )
     print(f"Triton Python beam-search model repository generated at {args.output_dir}")
 
@@ -144,20 +343,69 @@ def build_repository(
     output_dir: Path,
     beam_size: int = 4,
     num_threads: int = 2,
+    hotwords_file: Path | None = None,
+    hotword_score: float = 2.0,
+    hotword_complete_score: float = 4.0,
+    ngram_lm_file: Path | None = None,
+    ngram_lm_weight: float = 0.0,
 ) -> None:
     validate_onnx_dir(onnx_dir)
 
     if output_dir.exists():
         shutil.rmtree(output_dir)
 
-    model_dir = output_dir / "transducer" / "1"
+    write_model(
+        output_dir=output_dir,
+        model_name="transducer",
+        config=CONFIG_TEMPLATE.format(
+            beam_size=beam_size,
+            num_threads=num_threads,
+            hotwords_file="",
+            hotword_score=hotword_score,
+            hotword_complete_score=hotword_complete_score,
+            ngram_lm_file="",
+            ngram_lm_weight=ngram_lm_weight,
+        ),
+        onnx_dir=onnx_dir,
+        hotwords_file=hotwords_file,
+        ngram_lm_file=ngram_lm_file,
+    )
+    write_model(
+        output_dir=output_dir,
+        model_name="transducer_dynamic",
+        config=DYNAMIC_CONFIG_TEMPLATE.format(
+            beam_size=beam_size,
+            num_threads=num_threads,
+            hotwords_file="",
+            hotword_score=hotword_score,
+            hotword_complete_score=hotword_complete_score,
+            ngram_lm_file="",
+            ngram_lm_weight=ngram_lm_weight,
+        ),
+        onnx_dir=onnx_dir,
+        hotwords_file=hotwords_file,
+        ngram_lm_file=ngram_lm_file,
+    )
+
+
+def write_model(
+    output_dir: Path,
+    model_name: str,
+    config: str,
+    onnx_dir: Path,
+    hotwords_file: Path | None = None,
+    ngram_lm_file: Path | None = None,
+) -> None:
+    model_dir = output_dir / model_name / "1"
     model_dir.mkdir(parents=True, exist_ok=True)
 
-    config = CONFIG_TEMPLATE.format(beam_size=beam_size, num_threads=num_threads)
-    (output_dir / "transducer" / "config.pbtxt").write_text(config, encoding="utf-8")
+    (output_dir / model_name / "config.pbtxt").write_text(config, encoding="utf-8")
     (model_dir / "model.py").write_text(MODEL_TEMPLATE, encoding="utf-8")
-
     shutil.copy2(ROOT / "scripts" / "triton_asr" / "custom_beam_decode.py", model_dir / "custom_beam_decode.py")
+    if hotwords_file is not None:
+        shutil.copy2(hotwords_file, model_dir / "hotwords.txt")
+    if ngram_lm_file is not None:
+        shutil.copy2(ngram_lm_file, model_dir / "ngram_lm.json")
     for name in ["encoder.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt"]:
         shutil.copy2(onnx_dir / name, model_dir / name)
 

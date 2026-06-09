@@ -1,5 +1,38 @@
 # Icefall Triton ASR
 
+## Handoff links
+
+| Artifact | Path |
+| --- | --- |
+| Notion-style report v3 (short, recommended) | `docs/notion_asr_triton_report_v3.md` |
+| Notion-style report v2 | `docs/notion_asr_triton_report_v2.md` |
+| Notion-style report | `docs/notion_asr_triton_report.md` |
+| Model quality comparison | `docs/model_quality_comparison.md` |
+| LibriSpeech eval manifests | `models/librispeech_eval/test-clean.jsonl`, `models/librispeech_eval/test-other.jsonl` |
+| LibriSpeech test-clean accuracy | `docs/librispeech_test_clean_triton_wer_results.md` |
+| LibriSpeech test-other accuracy | `docs/librispeech_test_other_triton_wer_results.md` |
+| People’s Speech accuracy report | `docs/peoples_speech_triton_wer_results.md` |
+| Triton batching analysis | `docs/triton_batching_analysis.md` |
+| Triton dynamic batching results / pending rerun | `docs/triton_asr_dynamic_batching_results.md` |
+| Triton padded dynamic batching | `docs/triton_asr_dynamic_batching_padded_results.md` |
+| Triton all-buckets dynamic batching | `docs/triton_asr_dynamic_batching_all_buckets_results.md` |
+| Triton chunked long-audio report | `docs/triton_chunked_offline_report.md` |
+| Triton chunk-size sweep | `docs/triton_chunk_size_evaluation.md` |
+| Triton long-reference chunk WER/CER | `docs/triton_chunk_size_real_reference_evaluation.md` |
+| Triton long-reference silence chunk WER/CER | `docs/triton_chunk_size_real_reference_silence_evaluation.md` |
+| Batching/chunking benchmark suite | `scripts/triton_asr/run_batching_chunking_suite.py` |
+| Batching/chunking artifact audit | `docs/triton_batching_chunking_audit.md` |
+| Local UI | `http://localhost:7860` after running `scripts/triton_asr/local_demo_server.py` |
+
+## Current evidence status
+
+- Dynamic batching has been measured through `transducer_dynamic` and `scripts/triton_asr/benchmark_batching.py`.
+- Mixed short/long audio is evaluated with `latency_first`, `throughput_first`, and `all_buckets`; use `all_buckets` as the full mixed-queue result.
+- Chunk-size evaluation has been measured with `scripts/triton_asr/client_offline_chunked.py --chunk-seconds-list 5,10,15,30`.
+- Local Windows sees `NVIDIA GeForce RTX 3050 Laptop GPU` with `4096 MB` VRAM; GPU passthrough works with `docker run --gpus all`.
+- GPU benchmark was run with `onnxruntime-gpu==1.20.1` and `ORT_PROVIDERS=CUDAExecutionProvider,CPUExecutionProvider`.
+- On RTX 3050 Laptop 4GB, GPU path is currently slower than the prior CPU-path run for this Python-backend beam-search workload, and VRAM rises close to the 4GB limit.
+
 Repo này là PoC phục vụ ASR offline bằng model Icefall LibriSpeech pretrained
 `pruned_transducer_stateless7`. Mục tiêu hiện tại là chuyển model PyTorch sang
 ONNX, chạy beam search không phụ thuộc `sherpa-onnx`, rồi bọc logic đó trong
@@ -23,6 +56,7 @@ Triton Python backend.
 | ✅ Xong | Verify Triton container thật | Health ready, model `transducer` READY |
 | ✅ Xong | Benchmark Triton | `docs/triton_asr_benchmark_results.md`, `benchmark/outputs/triton_beam_benchmark.json` |
 | ✅ Xong | Batching/concurrency benchmark | Batch size 1/2/4/8 bằng concurrent gRPC requests |
+| ✅ Xong | Accuracy metrics thật qua Triton | 50 mẫu thật từ `MLCommons/peoples_speech`, WER/CER/SER/MER/WIL/latency |
 | ⏳ Chờ | Streaming/WebSocket | Chưa nằm trong scope hiện tại |
 | ⏳ Chờ | Model tiếng Việt | Hiện đang dùng English LibriSpeech pretrained |
 
@@ -34,7 +68,7 @@ Triton Python backend.
 | ONNX | ✅ Export và check `encoder/decoder/joiner` |  |
 | Decode | ✅ Beam search Python, local decode đúng transcript |  |
 | Audio lớn | ✅ Chunking tuần tự, report JSON/Markdown | Streaming/WebSocket chưa thuộc scope |
-| Benchmark | ✅ Benchmark local và Triton, có RTF/throughput |  |
+| Benchmark | ✅ Benchmark local và Triton, có RTF/throughput/WER |  |
 | Triton repo | ✅ `config.pbtxt`, `model.py`, model files |  |
 | Triton runtime | ✅ Container thật đã chạy, model READY |  |
 | Docker/network | ✅ Docker Desktop đã khởi động, pull image thành công |  |
@@ -68,6 +102,12 @@ models/hf_direct_test/
   test_wavs/
     1089-134686-0001.wav
 
+models/librispeech_eval/
+  test-clean.jsonl
+  test-other.jsonl
+  LibriSpeech/test-clean/
+  LibriSpeech/test-other/
+
 models/triton_beam_asr_model_repository/
   transducer/
     config.pbtxt
@@ -86,6 +126,10 @@ scripts/triton_asr/
   run_triton_beam_server.sh
   client_beam_triton.py
   benchmark_batching.py
+  prepare_peoples_speech_eval.py
+  convert_manifest_audio_to_wav.py
+  client_offline_chunked.py
+  benchmark_wer.py
 
 tests/
   test_custom_beam_decode.py
@@ -218,7 +262,7 @@ chunk theo thứ tự, rồi ghi transcript và latency ra JSON/Markdown.
 ```bash
 export LD_LIBRARY_PATH=/mnt/d/AI_thucchien/VSF/icefall-triton/.venv-icefall310/lib:$LD_LIBRARY_PATH
 
-.cache/micromamba/bin/micromamba run -p .venv-icefall310 python \
+.cache/micromamba/bin/micromamba run -p ./.venv-icefall310 python \
   scripts/triton_asr/decode_large_audio.py \
   --audio models/hf_direct_test/test_wavs/1089-134686-0001.wav \
   --chunk-seconds 30 \
@@ -304,10 +348,24 @@ Triton contract:
 
 ## Serve bằng Triton
 
-Khi Docker pull hoạt động, chạy:
+Nếu đang ở PowerShell tại repo root, dùng slash `/`, không dùng path kiểu
+`.\scripts\...` sau lệnh `bash`:
+
+```powershell
+bash scripts/triton_asr/run_triton_beam_server.sh
+```
+
+Hoặc chạy rõ qua WSL:
+
+```powershell
+wsl -e bash -lc "cd /mnt/d/AI_thucchien/VSF/icefall-triton && bash scripts/triton_asr/run_triton_beam_server.sh"
+```
+
+Nếu đã ở trong WSL Ubuntu, chạy:
 
 ```bash
-scripts/triton_asr/run_triton_beam_server.sh
+cd /mnt/d/AI_thucchien/VSF/icefall-triton
+bash scripts/triton_asr/run_triton_beam_server.sh
 ```
 
 Script này chạy:
@@ -398,15 +456,199 @@ benchmark/outputs/triton_beam_benchmark.json
 Lưu ý: đây là client-side concurrent request benchmark cho offline Triton gRPC,
 không phải streaming và không phải dynamic batching trong một tensor batch.
 
-## Local upload UI cho mentor
+## Accuracy metrics thật trên People's Speech
 
-Khi Triton đang chạy ở `localhost:8001`, có thể mở server demo local để upload
-WAV và xem transcript/metrics trong browser:
+## LibriSpeech benchmark data chuẩn
+
+Đã tải 2 split chuẩn để so với benchmark gốc của model Icefall:
+
+| Split | Utterances | Manifest | Audio root |
+| --- | ---: | --- | --- |
+| test-clean | 2620 | `models/librispeech_eval/test-clean.jsonl` | `models/librispeech_eval/LibriSpeech/test-clean` |
+| test-other | 2939 | `models/librispeech_eval/test-other.jsonl` | `models/librispeech_eval/LibriSpeech/test-other` |
+
+Archive gốc được cache tại:
+
+```text
+models/librispeech_eval/cache/test-clean.tar.gz
+models/librispeech_eval/cache/test-other.tar.gz
+```
+
+Mỗi manifest có `audio_path`, `reference`, `source_id`, `split`. Đây là data
+chuẩn để chạy WER so với baseline LibriSpeech của model.
+
+Kết quả WER thật qua Triton trên full LibriSpeech eval:
+
+| Split | Files | Audio sec | Published WER | Triton WER | CER | SER | RTF |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| test-clean | 2620 | 19452.48 | 0.0215 | 0.021702 | 0.007311 | 0.275573 | 0.0548 |
+| test-other | 2939 | 19229.57 | 0.0520 | 0.052156 | 0.02312 | 0.456278 | 0.055 |
+
+Artifact:
+
+```text
+docs/librispeech_test_clean_triton_wer_results.md
+benchmark/outputs/librispeech_test_clean_triton_wer_results.json
+docs/librispeech_test_other_triton_wer_results.md
+benchmark/outputs/librispeech_test_other_triton_wer_results.json
+```
+
+## Accuracy metrics thật trên People's Speech
+
+Để đo accuracy không dùng smoke test, repo có script lấy subset nhỏ từ Hugging
+Face Data Viewer API của `MLCommons/peoples_speech`. Script chỉ tải đúng số mẫu
+cần dùng, mặc định 50 file FLAC từ `clean/validation`, không tải toàn bộ dataset.
 
 ```bash
-export LD_LIBRARY_PATH=/mnt/d/AI_thucchien/VSF/icefall-triton/.venv-icefall310/lib:$LD_LIBRARY_PATH
+python scripts/triton_asr/prepare_peoples_speech_eval.py \
+  --limit 50 \
+  --page-size 50
+```
 
+Artifact local được tạo:
+
+```text
+models/peoples_speech_eval/clean_validation_50/manifest.jsonl
+models/peoples_speech_eval/clean_validation_50/audio/*.flac
+```
+
+Nếu cần WAV để upload vào UI demo, convert 50 file FLAC sang mono 16 kHz WAV:
+
+```bash
+.cache/micromamba/bin/micromamba run -p ./.venv-icefall310 python \
+  scripts/triton_asr/convert_manifest_audio_to_wav.py \
+  --manifest models/peoples_speech_eval/clean_validation_50/manifest.jsonl \
+  --output-dir models/peoples_speech_eval/clean_validation_50/wav \
+  --wav-manifest models/peoples_speech_eval/clean_validation_50/manifest_wav.jsonl
+```
+
+WAV để demo UI nằm ở:
+
+```text
+models/peoples_speech_eval/clean_validation_50/wav/*.wav
+models/peoples_speech_eval/clean_validation_50/manifest_wav.jsonl
+```
+
+Khi Triton đang ready ở `localhost:8001`, chạy accuracy benchmark:
+
+```bash
 .cache/micromamba/bin/micromamba run -p .venv-icefall310 python \
+  scripts/triton_asr/benchmark_wer.py \
+  --manifest models/peoples_speech_eval/clean_validation_50/manifest.jsonl \
+  --url localhost:8001 \
+  --output docs/peoples_speech_triton_wer_results.md \
+  --json-output benchmark/outputs/peoples_speech_triton_wer_results.json
+```
+
+Kết quả thật đã verify với 50 mẫu People's Speech:
+
+| Nhóm | Metric | Giá trị |
+| --- | --- | ---: |
+| Dataset | Files | 50 |
+| Dataset | Total audio seconds | 274.932 |
+| Dataset | Reference words | 741 |
+| Dataset | Hypothesis words | 724 |
+| Dataset | Reference chars | 3232 |
+| Dataset | Hypothesis chars | 3109 |
+| Word accuracy | Hits | 525 |
+| Word accuracy | Substitutions | 150 |
+| Word accuracy | Insertions | 49 |
+| Word accuracy | Deletions | 66 |
+| Word accuracy | Word errors | 265 |
+| Word accuracy | WER | 0.357625 |
+| Word accuracy | Word accuracy | 0.708502 |
+| Word accuracy | MER | 0.335443 |
+| Word accuracy | WIL | 0.486238 |
+| Word accuracy | WIP | 0.513762 |
+| Character accuracy | Char hits | 2679 |
+| Character accuracy | Char substitutions | 279 |
+| Character accuracy | Char insertions | 151 |
+| Character accuracy | Char deletions | 274 |
+| Character accuracy | Char errors | 704 |
+| Character accuracy | CER | 0.217822 |
+| Character accuracy | Char accuracy | 0.828899 |
+| Sentence accuracy | Exact matches | 0 |
+| Sentence accuracy | Exact match rate | 0.0 |
+| Sentence accuracy | Sentence errors | 50 |
+| Sentence accuracy | SER | 1.0 |
+| Serving | Wall latency ms | 10336.421 |
+| Serving | Average latency ms | 180.111 |
+| Serving | P50 latency ms | 152.407 |
+| Serving | P95 latency ms | 362.916 |
+| Serving | RTF | 0.0376 |
+| Serving | Throughput audio sec/s | 26.5984 |
+
+Triton concurrency benchmark thật trên audio mẫu LibriSpeech:
+
+| Batch/concurrency | Audio files | Audio seconds | Wall latency ms | Avg latency ms | P95 latency ms | RTF | Throughput audio sec/s |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 6.625 | 6276.905 | 1122.47 | 1122.47 | 0.9475 | 1.0555 |
+| 2 | 2 | 13.25 | 3373.133 | 508.1 | 593.599 | 0.2546 | 3.9281 |
+| 4 | 4 | 26.5 | 3037.351 | 593.485 | 784.799 | 0.1146 | 8.7247 |
+| 8 | 8 | 53.0 | 5195.898 | 1320.979 | 2373.03 | 0.098 | 10.2004 |
+| 16 | 16 | 106.0 | 9889.583 | 2097.567 | 3459.253 | 0.0933 | 10.7183 |
+
+Batching status:
+
+- Hiện tại đây là client-side concurrent gRPC requests.
+- `config.pbtxt` đang là `max_batch_size: 0`, nên chưa phải Triton dynamic batching.
+- Xem chi tiết: `docs/triton_batching_analysis.md`.
+
+Artifact:
+
+```text
+docs/peoples_speech_triton_wer_results.md
+benchmark/outputs/peoples_speech_triton_wer_results.json
+```
+
+Lưu ý: WER này đo model English LibriSpeech pretrained trên subset People's
+Speech thật, nên phản ánh độ lệch domain/noise của dataset này; không phải WER
+trên LibriSpeech test-clean.
+
+## Triton chunked long-audio path
+
+Script `scripts/triton_asr/client_offline_chunked.py` xử lý audio dài theo hướng
+offline chunking:
+
+```text
+long WAV -> fixed chunks -> Triton request per chunk -> concatenate transcript
+```
+
+Kết quả thật với audio mẫu và chunk 3 giây:
+
+| Metric | Value |
+| --- | ---: |
+| Duration sec | 6.625 |
+| Chunk seconds | 3.0 |
+| Chunks | 3 |
+| Total latency ms | 391.57 |
+| RTF | 0.0591 |
+
+Artifact:
+
+```text
+docs/triton_chunked_offline_report.md
+benchmark/outputs/triton_chunked_sample.json
+```
+
+Lưu ý: đây là offline chunking, chưa phải streaming realtime.
+
+## Local upload UI
+
+Khi Triton đang chạy ở `localhost:8001`, có thể mở server demo local để upload
+WAV, nghe lại audio bằng player trong browser, và xem transcript/metrics:
+
+Từ PowerShell:
+
+```powershell
+wsl -e bash -lc "cd /mnt/d/AI_thucchien/VSF/icefall-triton && .cache/micromamba/bin/micromamba run -p ./.venv-icefall310 python scripts/triton_asr/local_demo_server.py --host 0.0.0.0 --port 7860 --triton-url localhost:8001"
+```
+
+Từ WSL:
+
+```bash
+cd /mnt/d/AI_thucchien/VSF/icefall-triton
+.cache/micromamba/bin/micromamba run -p ./.venv-icefall310 python \
   scripts/triton_asr/local_demo_server.py \
   --host 0.0.0.0 \
   --port 7860 \
@@ -421,12 +663,30 @@ http://localhost:7860
 
 UI nhận WAV, gọi Triton gRPC thật, rồi hiển thị:
 
+- audio player để nghe file vừa chọn
 - transcript
+- reference transcript, WER, CER, SER nếu file upload khớp tên trong `manifest_wav.jsonl`
+- word-level diff: từ dự đoán sai/extra sẽ gạch chân đỏ, từ reference bị thiếu sẽ đóng khung đỏ
 - audio duration
 - Triton latency
 - browser/server round-trip
 - realtime factor
 - speedup so với realtime
+
+Mặc định UI tự đọc reference transcript từ:
+
+```text
+models/peoples_speech_eval/clean_validation_50/manifest_wav.jsonl
+```
+
+Vì vậy accuracy metrics chỉ hiện khi upload một trong 50 WAV ở:
+
+```text
+models/peoples_speech_eval/clean_validation_50/wav
+```
+
+Nếu upload WAV ngoài dataset này, UI vẫn hiện transcript và serving metrics, nhưng
+không hiện WER/CER/SER vì không có ground-truth/reference transcript.
 
 Nếu WAV không đúng format model cần, dùng nút `Convert to 16 kHz + Run`. Server
 sẽ chuyển WAV về mono 16 kHz 16-bit PCM trước khi gọi Triton. Phần này không cần

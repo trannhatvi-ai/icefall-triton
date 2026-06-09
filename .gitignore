@@ -19,3 +19,9 @@ docker_pull_*.err.log
 *.m4a
 *.ogg
 *.opus
+
+.claude/
+.codegraph/
+docs/superpowers/
+AGENTS.md
+CLAUDE.md
