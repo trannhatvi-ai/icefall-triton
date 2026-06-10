@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import wave
 from dataclasses import dataclass
 from pathlib import Path
@@ -96,6 +97,48 @@ class TokenNgramLanguageModel:
         return 0.0
 
 
+@dataclass(frozen=True)
+class WordNgramLanguageModel:
+    ngram_scores: dict[tuple[str, ...], float]
+    order: int = 3
+    weight: float = 0.0
+
+    def score_text(self, text: str) -> float:
+        if not self.ngram_scores or self.weight == 0.0:
+            return 0.0
+        words = normalize_words(text)
+        total = 0.0
+        for index in range(len(words)):
+            max_order = min(self.order, index + 1)
+            for length in range(max_order, 0, -1):
+                score = self.ngram_scores.get(tuple(words[index + 1 - length : index + 1]))
+                if score is not None:
+                    total += score
+                    break
+        return self.weight * total
+
+
+@dataclass(frozen=True)
+class DecodeCandidate:
+    transcript: str
+    beam_score: float
+    word_lm_score: float
+    combined_score: float
+
+
+@dataclass(frozen=True)
+class DecodeResult:
+    transcript: str
+    candidates: tuple[DecodeCandidate, ...]
+
+
+@dataclass(frozen=True)
+class DomainResources:
+    hotwords: tuple[str, ...]
+    token_ngram_lm: TokenNgramLanguageModel
+    word_ngram_lm: WordNgramLanguageModel
+
+
 class CustomBeamTransducer:
     def __init__(
         self,
@@ -108,6 +151,7 @@ class CustomBeamTransducer:
         hotword_score: float = 2.0,
         hotword_complete_score: float = 4.0,
         ngram_lm: TokenNgramLanguageModel | None = None,
+        word_ngram_lm: WordNgramLanguageModel | None = None,
     ) -> None:
         session_options = ort.SessionOptions()
         session_options.intra_op_num_threads = num_threads
@@ -128,6 +172,7 @@ class CustomBeamTransducer:
             complete_score=hotword_complete_score,
         )
         self.ngram_lm = ngram_lm or TokenNgramLanguageModel(ngram_scores={}, weight=0.0)
+        self.word_ngram_lm = word_ngram_lm or WordNgramLanguageModel(ngram_scores={}, weight=0.0)
         self.fbank = make_fbank()
 
     def decode_samples(
@@ -138,7 +183,34 @@ class CustomBeamTransducer:
         temperature: float = 1.0,
         blank_penalty: float = 0.0,
         hotwords: Sequence[str] | None = None,
+        ngram_lm: TokenNgramLanguageModel | None = None,
+        word_ngram_lm: WordNgramLanguageModel | None = None,
+        nbest: int = 8,
     ) -> str:
+        return self.decode_samples_with_metadata(
+            samples=samples,
+            sample_rate=sample_rate,
+            beam_size=beam_size,
+            temperature=temperature,
+            blank_penalty=blank_penalty,
+            hotwords=hotwords,
+            ngram_lm=ngram_lm,
+            word_ngram_lm=word_ngram_lm,
+            nbest=nbest,
+        ).transcript
+
+    def decode_samples_with_metadata(
+        self,
+        samples: np.ndarray,
+        sample_rate: int,
+        beam_size: int = 4,
+        temperature: float = 1.0,
+        blank_penalty: float = 0.0,
+        hotwords: Sequence[str] | None = None,
+        ngram_lm: TokenNgramLanguageModel | None = None,
+        word_ngram_lm: WordNgramLanguageModel | None = None,
+        nbest: int = 8,
+    ) -> DecodeResult:
         if sample_rate != 16000:
             raise ValueError(f"Expected 16 kHz audio, got {sample_rate}")
         if samples.ndim != 1:
@@ -154,21 +226,44 @@ class CustomBeamTransducer:
         )
         valid_frames = int(encoder_out_lens[0])
         hotword_bias = self._build_request_hotword_bias(hotwords)
+        active_token_lm = ngram_lm or self.ngram_lm
+        active_word_lm = word_ngram_lm or self.word_ngram_lm
         if beam_size <= 1:
             token_ids = self._greedy_search(
                 encoder_out[0, :valid_frames],
                 blank_penalty=blank_penalty,
             )
+            transcript = token_ids_to_text(token_ids, self.id_to_token)
+            return DecodeResult(
+                transcript=transcript,
+                candidates=(
+                    DecodeCandidate(
+                        transcript=transcript,
+                        beam_score=0.0,
+                        word_lm_score=active_word_lm.score_text(transcript),
+                        combined_score=active_word_lm.score_text(transcript),
+                    ),
+                ),
+            )
         else:
-            token_ids = self._modified_beam_search(
+            hypotheses = self._modified_beam_search(
                 encoder_out[0, :valid_frames],
                 beam_size=beam_size,
                 temperature=temperature,
                 blank_penalty=blank_penalty,
                 hotword_bias=hotword_bias,
-                ngram_lm=self.ngram_lm,
+                ngram_lm=active_token_lm,
+                nbest=nbest,
             )
-        return token_ids_to_text(token_ids, self.id_to_token)
+            best = self._select_best_hypothesis(hypotheses, active_word_lm)
+            candidates = tuple(
+                self._candidate_from_hypothesis(hypothesis, active_word_lm)
+                for hypothesis in hypotheses
+            )
+            return DecodeResult(
+                transcript=token_ids_to_text(self._hypothesis_token_ids(best), self.id_to_token),
+                candidates=candidates,
+            )
 
     def _build_request_hotword_bias(self, hotwords: Sequence[str] | None) -> HotwordBias:
         if not hotwords:
@@ -200,7 +295,8 @@ class CustomBeamTransducer:
         blank_penalty: float,
         hotword_bias: HotwordBias,
         ngram_lm: TokenNgramLanguageModel,
-    ) -> list[int]:
+        nbest: int = 8,
+    ) -> list[Hypothesis]:
         active = HypothesisList()
         active.add(Hypothesis(tokens=(-1, BLANK_ID), log_prob=0.0))
 
@@ -246,8 +342,47 @@ class CustomBeamTransducer:
                 next_active.add(Hypothesis(tokens=new_tokens, log_prob=score))
             active = next_active
 
-        best = active.best()
-        return [t for t in best.tokens[CONTEXT_SIZE:] if t not in (BLANK_ID, UNK_ID)]
+        return self._rank_hypotheses(list(active), limit=nbest)
+
+    def _rank_hypotheses(self, hypotheses: Sequence[Hypothesis], limit: int = 8) -> list[Hypothesis]:
+        if not hypotheses:
+            raise RuntimeError("No active hypotheses")
+        return sorted(
+            hypotheses,
+            key=lambda h: h.log_prob / max(1, len(self._hypothesis_token_ids(h))),
+            reverse=True,
+        )[: max(1, limit)]
+
+    def _select_best_hypothesis(
+        self,
+        hypotheses: Sequence[Hypothesis],
+        word_ngram_lm: WordNgramLanguageModel,
+    ) -> Hypothesis:
+        if not hypotheses:
+            raise RuntimeError("No active hypotheses")
+        return max(
+            hypotheses,
+            key=lambda h: self._candidate_from_hypothesis(h, word_ngram_lm).combined_score,
+        )
+
+    def _candidate_from_hypothesis(
+        self,
+        hypothesis: Hypothesis,
+        word_ngram_lm: WordNgramLanguageModel,
+    ) -> DecodeCandidate:
+        token_ids = self._hypothesis_token_ids(hypothesis)
+        transcript = token_ids_to_text(token_ids, self.id_to_token)
+        word_lm_score = word_ngram_lm.score_text(transcript)
+        return DecodeCandidate(
+            transcript=transcript,
+            beam_score=hypothesis.log_prob,
+            word_lm_score=word_lm_score,
+            combined_score=hypothesis.log_prob + word_lm_score,
+        )
+
+    @staticmethod
+    def _hypothesis_token_ids(hypothesis: Hypothesis) -> list[int]:
+        return [t for t in hypothesis.tokens[CONTEXT_SIZE:] if t not in (BLANK_ID, UNK_ID)]
 
     def _greedy_search(
         self,
@@ -349,6 +484,36 @@ def save_token_ngram_lm(lm: TokenNgramLanguageModel, path: Path | str) -> None:
     Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def load_word_ngram_lm(path: Path | str | None, weight: float | None = None) -> WordNgramLanguageModel:
+    if path is None:
+        return WordNgramLanguageModel(ngram_scores={}, weight=0.0)
+    lm_path = Path(path)
+    if not lm_path.is_file():
+        return WordNgramLanguageModel(ngram_scores={}, weight=0.0)
+    payload = json.loads(lm_path.read_text(encoding="utf-8"))
+    configured_weight = float(payload.get("weight", 0.0))
+    return WordNgramLanguageModel(
+        ngram_scores={
+            tuple(item for item in key.split()): float(value)
+            for key, value in payload.get("ngram_scores", {}).items()
+        },
+        order=int(payload.get("order", 3)),
+        weight=configured_weight if weight is None else weight,
+    )
+
+
+def save_word_ngram_lm(lm: WordNgramLanguageModel, path: Path | str) -> None:
+    payload = {
+        "order": lm.order,
+        "weight": lm.weight,
+        "ngram_scores": {
+            " ".join(key): value
+            for key, value in sorted(lm.ngram_scores.items())
+        },
+    }
+    Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def build_token_ngram_lm(
     lines: Sequence[str],
     token_to_id: dict[str, int],
@@ -367,6 +532,71 @@ def build_token_ngram_lm(
         for key, count in counts.items()
     }
     return TokenNgramLanguageModel(ngram_scores=scores, order=order, weight=weight)
+
+
+def build_word_ngram_lm(
+    lines: Sequence[str],
+    order: int = 3,
+    weight: float = 0.8,
+) -> WordNgramLanguageModel:
+    counts: dict[tuple[str, ...], int] = {}
+    for line in lines:
+        words = normalize_words(line)
+        for index in range(len(words)):
+            for length in range(1, min(order, index + 1) + 1):
+                key = tuple(words[index + 1 - length : index + 1])
+                counts[key] = counts.get(key, 0) + 1
+    scores = {
+        key: math.log1p(count) * len(key)
+        for key, count in counts.items()
+    }
+    return WordNgramLanguageModel(ngram_scores=scores, order=order, weight=weight)
+
+
+def load_domain_resources(path: Path | str | None, base_dir: Path | str | None = None) -> dict[str, DomainResources]:
+    empty = DomainResources(
+        hotwords=(),
+        token_ngram_lm=load_token_ngram_lm(None),
+        word_ngram_lm=load_word_ngram_lm(None),
+    )
+    domains = {"default": empty}
+    if path is None:
+        return domains
+    config_path = Path(path)
+    if not config_path.is_file():
+        return domains
+    root = Path(base_dir) if base_dir is not None else config_path.parent
+    payload = json.loads(config_path.read_text(encoding="utf-8"))
+    for name, config in payload.items():
+        domains[str(name)] = DomainResources(
+            hotwords=tuple(load_hotwords(resolve_relative_path(config.get("hotwords_file", ""), root))),
+            token_ngram_lm=load_token_ngram_lm(
+                resolve_relative_path(config.get("token_ngram_lm_file", ""), root),
+                weight=float(config.get("token_ngram_lm_weight", 0.0)),
+            ),
+            word_ngram_lm=load_word_ngram_lm(
+                resolve_relative_path(config.get("word_ngram_lm_file", ""), root),
+                weight=float(config.get("word_ngram_lm_weight", 0.0)),
+            ),
+        )
+    domains.setdefault("default", empty)
+    return domains
+
+
+def select_domain_resources(domain: str | None, domains: dict[str, DomainResources]) -> tuple[str, DomainResources]:
+    key = domain.strip() if domain else "default"
+    if key in domains:
+        return key, domains[key]
+    return "default", domains["default"]
+
+
+def resolve_relative_path(value: str | Path | None, base_dir: Path) -> Path | None:
+    if not value:
+        return None
+    path = Path(value)
+    if path.is_absolute():
+        return path
+    return base_dir / path
 
 
 def build_hotword_bias(
@@ -430,8 +660,13 @@ def suffix_prefix_match(tokens: tuple[int, ...], sequence: tuple[int, ...]) -> i
 def token_ids_to_text(token_ids: list[int], id_to_token: dict[int, str]) -> str:
     pieces = [id_to_token[i] for i in token_ids if i in id_to_token]
     text = "".join(pieces)
-    text = text.replace("▁", " ").strip()
+    text = text.replace("▁", " ").replace("â–", " ").strip()
     return " ".join(text.split())
+
+
+def normalize_words(text: str) -> list[str]:
+    normalized = re.sub(r"[^A-Za-z0-9']+", " ", text.upper())
+    return [word for word in normalized.split() if word]
 
 
 def log_softmax(x: np.ndarray, axis: int = -1) -> np.ndarray:

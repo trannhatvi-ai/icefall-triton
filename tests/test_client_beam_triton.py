@@ -193,6 +193,113 @@ def test_infer_file_can_send_on_the_fly_hotwords(tmp_path: Path, monkeypatch):
     assert seen["HOTWORDS_data"].tolist() == [[b"NVIDIA Triton", b"Icefall"]]
 
 
+def test_infer_file_can_send_domain_and_read_selected_domain(tmp_path: Path, monkeypatch):
+    import scripts.triton_asr.client_beam_triton as client
+
+    wav_path = tmp_path / "sample.wav"
+    samples = np.array([0, 1000, -1000], dtype=np.int16)
+    with wave.open(str(wav_path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes(samples.tobytes())
+
+    seen = {}
+
+    class FakeInferInput:
+        def __init__(self, name, shape, datatype):
+            self.name = name
+            self.datatype = datatype
+            seen[name] = (tuple(shape), datatype)
+
+        def set_data_from_numpy(self, array):
+            seen[f"{self.name}_data"] = array.copy()
+
+    class FakeOutput:
+        def __init__(self, name):
+            self.name = name
+
+    class FakeResult:
+        def as_numpy(self, name):
+            if name == "SELECTED_DOMAIN":
+                return np.array([b"civic_tech"], dtype=object)
+            return np.array([b"DOMAIN"], dtype=object)
+
+    class FakeClient:
+        def __init__(self, url):
+            self.url = url
+
+        def infer(self, model_name, inputs, outputs):
+            seen["input_names"] = [item.name for item in inputs]
+            seen["output_names"] = [item.name for item in outputs]
+            return FakeResult()
+
+    monkeypatch.setattr(client.grpcclient, "InferInput", FakeInferInput)
+    monkeypatch.setattr(client.grpcclient, "InferRequestedOutput", FakeOutput)
+    monkeypatch.setattr(client.grpcclient, "InferenceServerClient", FakeClient)
+
+    result = client.infer_file(
+        wav_path,
+        "localhost:8001",
+        "transducer",
+        domain="civic_tech",
+    )
+
+    assert result["domain"] == "civic_tech"
+    assert result["selected_domain"] == "civic_tech"
+    assert "DOMAIN" in seen["input_names"]
+    assert "SELECTED_DOMAIN" in seen["output_names"]
+    assert seen["DOMAIN"] == ((1,), "BYTES")
+    assert seen["DOMAIN_data"].tolist() == [b"civic_tech"]
+
+
+def test_infer_file_can_send_batched_domain(tmp_path: Path, monkeypatch):
+    import scripts.triton_asr.client_beam_triton as client
+
+    wav_path = tmp_path / "sample.wav"
+    samples = np.array([0, 1000, -1000], dtype=np.int16)
+    with wave.open(str(wav_path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes(samples.tobytes())
+
+    seen = {}
+
+    class FakeInferInput:
+        def __init__(self, name, shape, datatype):
+            self.name = name
+            seen[name] = (tuple(shape), datatype)
+
+        def set_data_from_numpy(self, array):
+            seen[f"{self.name}_data"] = array.copy()
+
+    class FakeResult:
+        def as_numpy(self, name):
+            return np.array([[b"DOMAIN"]], dtype=object)
+
+    class FakeClient:
+        def __init__(self, url):
+            self.url = url
+
+        def infer(self, model_name, inputs, outputs):
+            return FakeResult()
+
+    monkeypatch.setattr(client.grpcclient, "InferInput", FakeInferInput)
+    monkeypatch.setattr(client.grpcclient, "InferenceServerClient", FakeClient)
+
+    client.infer_file(
+        wav_path,
+        "localhost:8001",
+        "transducer_dynamic",
+        batched_input=True,
+        domain="civic_tech",
+    )
+
+    assert seen["DOMAIN"] == ((1, 1), "BYTES")
+    assert seen["DOMAIN_data"].tolist() == [[b"civic_tech"]]
+
+
 def test_load_hotword_args_reads_inline_and_file_values(tmp_path: Path):
     from scripts.triton_asr.client_beam_triton import load_hotword_args
 

@@ -192,6 +192,14 @@ Quyết định: không claim GPU speedup. Nếu cần nhanh hơn, ưu tiên t�
 | Static hotword biasing | Prototype first because it is easy to benchmark and easy to deploy |
 | On-the-fly hotwords | API is designed as optional request input `HOTWORDS`; default requests do not change |
 | LM n-gram | Implemented as a token n-gram LM bias prototype; benchmarked with civic tech / digital inclusion corpus and weight tuning |
+| Domain-aware serving | Implemented as optional `DOMAIN` request routing to cached domain hotwords, token n-gram LM, and word n-gram LM |
+| Word n-gram LM | Implemented as dependency-free JSON N-best rescoring, not KenLM, to avoid native build risk in this PoC |
+
+Technical framing for mentor:
+
+- English ASR remains the benchmark target for proving the full serving pipeline.
+- The current claim is technical completeness: Triton API, beam search, hotwording, token LM, word LM rescoring, and domain routing.
+- This does not claim Vietnamese ASR quality; a Vietnamese model/dataset can be plugged into the same serving pattern later.
 
 ### 6.1. Static hotword prototype
 
@@ -273,6 +281,7 @@ Implementation artifacts:
 | --- | --- |
 | `scripts/triton_asr/custom_beam_decode.py` | Adds `TokenNgramLanguageModel`, JSON loader/saver, and token n-gram score fusion inside modified beam search |
 | `scripts/triton_asr/build_token_ngram_lm.py` | Builds token n-gram LM JSON from reference/corpus text |
+| `scripts/triton_asr/build_word_ngram_lm.py` | Builds word n-gram LM JSON for N-best rescoring |
 | `scripts/triton_asr/build_triton_beam_repo.py` | Copies `ngram_lm.json` into Triton model dirs and loads it at model initialize |
 | `models/triton_domain_ngram_lm.json` | Current order-3 token n-gram LM artifact, weight `0.10` |
 | `benchmark/outputs/civic_tech_domain_corpus.txt` | Current domain corpus derived from real People's Speech references |
@@ -301,6 +310,24 @@ Behavior:
 - LM is disabled by default when no file is configured or weight is `0.0`.
 - LM adds score only to non-blank token expansions, after model log-prob and hotword bias.
 - This is a deployable prototype for benchmarking; it is not a full KenLM word-level shallow-fusion implementation.
+
+### 6.4. Domain-aware LM and hotword routing
+
+Request contract additions:
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `DOMAIN` | BYTES/string | no | Selects a domain profile such as `civic_tech` |
+| `SELECTED_DOMAIN` | output | no | Shows which profile was actually used |
+
+Behavior:
+
+- Missing `DOMAIN` uses `default`.
+- Unknown `DOMAIN` falls back to `default`.
+- Domain hotwords are merged with request `HOTWORDS`.
+- Domain token n-gram LM is applied inside modified beam search.
+- Domain word n-gram LM is applied as final N-best rescoring.
+- Existing clients that do not send `DOMAIN` keep baseline behavior.
 
 ## 7. Việc còn thiếu để production-ready
 

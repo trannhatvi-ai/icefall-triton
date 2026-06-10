@@ -33,6 +33,86 @@ def test_ngram_lm_scores_domain_token_context():
     assert lm.score_tokens(domain_tokens) > lm.score_tokens(unrelated_tokens)
 
 
+def test_word_ngram_lm_scores_domain_phrase_above_unrelated_text():
+    from scripts.triton_asr.custom_beam_decode import build_word_ngram_lm
+
+    lm = build_word_ngram_lm(
+        ["digital inclusion website", "community internet access"],
+        order=3,
+        weight=0.5,
+    )
+
+    assert lm.score_text("digital inclusion website") > 0.0
+    assert lm.score_text("digital inclusion website") > lm.score_text("yellow lamps")
+
+
+def test_word_ngram_rescoring_can_select_lower_beam_score_domain_candidate():
+    from scripts.triton_asr.custom_beam_decode import (
+        CustomBeamTransducer,
+        Hypothesis,
+        build_word_ngram_lm,
+    )
+
+    recognizer = object.__new__(CustomBeamTransducer)
+    recognizer.id_to_token = {
+        1: "▁YELLOW",
+        2: "▁LAMPS",
+        3: "▁DIGITAL",
+        4: "▁INCLUSION",
+    }
+    lm = build_word_ngram_lm(["digital inclusion"], order=2, weight=1.0)
+
+    best = recognizer._select_best_hypothesis(
+        [
+            Hypothesis(tokens=(-1, 0, 1, 2), log_prob=10.0),
+            Hypothesis(tokens=(-1, 0, 3, 4), log_prob=9.0),
+        ],
+        word_ngram_lm=lm,
+    )
+
+    assert best.tokens == (-1, 0, 3, 4)
+
+
+def test_domain_config_loads_default_and_specific_domain(tmp_path: Path):
+    from scripts.triton_asr.custom_beam_decode import (
+        load_domain_resources,
+        save_token_ngram_lm,
+        save_word_ngram_lm,
+        TokenNgramLanguageModel,
+        WordNgramLanguageModel,
+    )
+
+    domain_dir = tmp_path / "domains" / "civic_tech"
+    domain_dir.mkdir(parents=True)
+    (domain_dir / "hotwords.txt").write_text("digital inclusion\n", encoding="utf-8")
+    save_token_ngram_lm(TokenNgramLanguageModel({(1, 2): 1.0}, order=2, weight=0.4), domain_dir / "token_ngram.json")
+    save_word_ngram_lm(WordNgramLanguageModel({("DIGITAL", "INCLUSION"): 2.0}, order=2, weight=0.5), domain_dir / "word_ngram.json")
+    config_path = tmp_path / "domain_config.json"
+    config_path.write_text(
+        """
+{
+  "default": {},
+  "civic_tech": {
+    "hotwords_file": "domains/civic_tech/hotwords.txt",
+    "token_ngram_lm_file": "domains/civic_tech/token_ngram.json",
+    "token_ngram_lm_weight": 0.1,
+    "word_ngram_lm_file": "domains/civic_tech/word_ngram.json",
+    "word_ngram_lm_weight": 0.2
+  }
+}
+""".strip(),
+        encoding="utf-8",
+    )
+
+    domains = load_domain_resources(config_path, base_dir=tmp_path)
+
+    assert set(domains) == {"default", "civic_tech"}
+    assert domains["default"].hotwords == ()
+    assert domains["civic_tech"].hotwords == ("digital inclusion",)
+    assert domains["civic_tech"].token_ngram_lm.weight == 0.1
+    assert domains["civic_tech"].word_ngram_lm.weight == 0.2
+
+
 def test_custom_beam_decode_matches_librispeech_sample():
     from scripts.triton_asr.custom_beam_decode import decode_wav
 

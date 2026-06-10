@@ -120,12 +120,87 @@ Expected output shape:
 {
   "audio_path": "...",
   "model_name": "transducer",
+  "domain": null,
+  "selected_domain": null,
   "sample_rate": 16000,
   "duration_sec": 0.0,
   "latency_ms": 0.0,
   "realtime_factor": 0.0,
   "transcript": "..."
 }
+```
+
+## Domain-Aware LM And Hotword API
+
+The backend can optionally route a request to domain-specific hotwords and LM
+artifacts. This keeps the English LibriSpeech model as the technical serving
+baseline while allowing the client to select a domain profile.
+
+Optional request fields:
+
+| Input | Type | Shape | Required | Meaning |
+| --- | --- | --- | --- | --- |
+| `DOMAIN` | BYTES / string | `[1]` or `[1, 1]` | no | Domain key, for example `civic_tech` |
+| `HOTWORDS` | BYTES / string | `[-1]` or `[1, -1]` | no | Request-scoped hotword list |
+
+Optional output:
+
+| Output | Type | Meaning |
+| --- | --- | --- |
+| `SELECTED_DOMAIN` | BYTES / string | Domain profile actually used; unknown domains fall back to `default` |
+
+Client example:
+
+```bash
+python scripts/triton_asr/client_beam_triton.py \
+  --audio models/hf_direct_test/test_wavs/1089-134686-0001.wav \
+  --url localhost:8001 \
+  --domain civic_tech \
+  --hotword "digital inclusion"
+```
+
+Domain config example:
+
+```json
+{
+  "default": {
+    "hotwords_file": "",
+    "token_ngram_lm_file": "",
+    "token_ngram_lm_weight": 0.0,
+    "word_ngram_lm_file": "",
+    "word_ngram_lm_weight": 0.0
+  },
+  "civic_tech": {
+    "hotwords_file": "domains/civic_tech/hotwords.txt",
+    "token_ngram_lm_file": "domains/civic_tech/token_ngram.json",
+    "token_ngram_lm_weight": 0.0,
+    "word_ngram_lm_file": "domains/civic_tech/word_ngram.json",
+    "word_ngram_lm_weight": 0.0
+  }
+}
+```
+
+The current quick verification keeps both LM weights at `0.0`. On the 10-file
+civic-tech slice, domain bias increased targeted term hits, but positive LM
+weights slightly worsened aggregate WER, so keep the artifacts packaged and tune
+weights per evaluation set before enabling them.
+
+Build with a domain config:
+
+```bash
+python scripts/triton_asr/build_triton_beam_repo.py \
+  --domain-config-file domain_config.json \
+  --overwrite
+```
+
+Word n-gram LM artifacts are dependency-free JSON and can be built with:
+
+```bash
+python scripts/triton_asr/build_word_ngram_lm.py \
+  --text benchmark/outputs/civic_tech_domain_corpus.txt \
+  --output models/triton_domain_word_ngram_lm.json \
+  --order 3 \
+  --weight 0.0
 ```
 
 For large audio files, use offline chunking:

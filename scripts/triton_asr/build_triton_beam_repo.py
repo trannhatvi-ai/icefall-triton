@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 from pathlib import Path
 
@@ -35,12 +36,23 @@ input [
     data_type: TYPE_STRING
     dims: [ -1 ]
     optional: true
+  }},
+  {{
+    name: "DOMAIN"
+    data_type: TYPE_STRING
+    dims: [ 1 ]
+    optional: true
   }}
 ]
 
 output [
   {{
     name: "TRANSCRIPT"
+    data_type: TYPE_STRING
+    dims: [ 1 ]
+  }},
+  {{
+    name: "SELECTED_DOMAIN"
     data_type: TYPE_STRING
     dims: [ 1 ]
   }}
@@ -74,6 +86,10 @@ parameters [
   {{
     key: "NGRAM_LM_WEIGHT"
     value: {{ string_value: "{ngram_lm_weight}" }}
+  }},
+  {{
+    key: "DOMAIN_CONFIG_FILE"
+    value: {{ string_value: "{domain_config_file}" }}
   }}
 ]
 
@@ -110,12 +126,23 @@ input [
     data_type: TYPE_STRING
     dims: [ -1 ]
     optional: true
+  }},
+  {{
+    name: "DOMAIN"
+    data_type: TYPE_STRING
+    dims: [ 1 ]
+    optional: true
   }}
 ]
 
 output [
   {{
     name: "TRANSCRIPT"
+    data_type: TYPE_STRING
+    dims: [ 1 ]
+  }},
+  {{
+    name: "SELECTED_DOMAIN"
     data_type: TYPE_STRING
     dims: [ 1 ]
   }}
@@ -149,6 +176,10 @@ parameters [
   {{
     key: "NGRAM_LM_WEIGHT"
     value: {{ string_value: "{ngram_lm_weight}" }}
+  }},
+  {{
+    key: "DOMAIN_CONFIG_FILE"
+    value: {{ string_value: "{domain_config_file}" }}
   }}
 ]
 
@@ -178,7 +209,13 @@ extra_site = os.environ.get("TRITON_ASR_EXTRA_SITE")
 if extra_site and extra_site not in sys.path:
     sys.path.append(extra_site)
 
-from custom_beam_decode import CustomBeamTransducer, load_hotwords, load_token_ngram_lm
+from custom_beam_decode import (
+    CustomBeamTransducer,
+    load_domain_resources,
+    load_hotwords,
+    load_token_ngram_lm,
+    select_domain_resources,
+)
 
 
 class TritonPythonModel:
@@ -190,19 +227,22 @@ class TritonPythonModel:
         self.hotword_score = float(os.environ.get("TRITON_ASR_HOTWORD_SCORE", params.get("HOTWORD_SCORE", {}).get("string_value", "2.0")))
         self.hotword_complete_score = float(os.environ.get("TRITON_ASR_HOTWORD_COMPLETE_SCORE", params.get("HOTWORD_COMPLETE_SCORE", {}).get("string_value", "4.0")))
         self.ngram_lm_weight = float(os.environ.get("TRITON_ASR_NGRAM_LM_WEIGHT", params.get("NGRAM_LM_WEIGHT", {}).get("string_value", "0.0")))
+        self.model_dir = os.path.dirname(__file__)
 
-        model_dir = os.path.dirname(__file__)
         configured_hotwords = os.environ.get("TRITON_ASR_HOTWORDS_FILE", params.get("HOTWORDS_FILE", {}).get("string_value", ""))
-        hotwords_file = configured_hotwords or os.path.join(model_dir, "hotwords.txt")
+        hotwords_file = configured_hotwords or os.path.join(self.model_dir, "hotwords.txt")
         static_hotwords = load_hotwords(hotwords_file)
         configured_ngram_lm = os.environ.get("TRITON_ASR_NGRAM_LM_FILE", params.get("NGRAM_LM_FILE", {}).get("string_value", ""))
-        ngram_lm_file = configured_ngram_lm or os.path.join(model_dir, "ngram_lm.json")
+        ngram_lm_file = configured_ngram_lm or os.path.join(self.model_dir, "ngram_lm.json")
         ngram_lm = load_token_ngram_lm(ngram_lm_file, weight=self.ngram_lm_weight)
+        configured_domain_config = os.environ.get("TRITON_ASR_DOMAIN_CONFIG_FILE", params.get("DOMAIN_CONFIG_FILE", {}).get("string_value", ""))
+        domain_config_file = configured_domain_config or os.path.join(self.model_dir, "domain_config.json")
+        self.domains = self._load_domains(domain_config_file)
         self.recognizer = CustomBeamTransducer(
-            encoder_path=os.path.join(model_dir, "encoder.onnx"),
-            decoder_path=os.path.join(model_dir, "decoder.onnx"),
-            joiner_path=os.path.join(model_dir, "joiner.onnx"),
-            tokens_path=os.path.join(model_dir, "tokens.txt"),
+            encoder_path=os.path.join(self.model_dir, "encoder.onnx"),
+            decoder_path=os.path.join(self.model_dir, "decoder.onnx"),
+            joiner_path=os.path.join(self.model_dir, "joiner.onnx"),
+            tokens_path=os.path.join(self.model_dir, "tokens.txt"),
             num_threads=self.num_threads,
             static_hotwords=static_hotwords,
             hotword_score=self.hotword_score,
@@ -220,23 +260,34 @@ class TritonPythonModel:
                 audio_length = audio_length_tensor.as_numpy() if audio_length_tensor is not None else None
                 hotwords_tensor = pb_utils.get_input_tensor_by_name(request, "HOTWORDS")
                 request_hotwords = self._decode_hotwords(hotwords_tensor.as_numpy()) if hotwords_tensor is not None else None
+                domain_tensor = pb_utils.get_input_tensor_by_name(request, "DOMAIN")
+                requested_domain = self._decode_domain(domain_tensor.as_numpy()) if domain_tensor is not None else ""
+                selected_domain, domain_settings = select_domain_resources(requested_domain, self.domains)
+                merged_hotwords = list(domain_settings.hotwords)
+                merged_hotwords.extend(request_hotwords or [])
 
                 audio_items = self._split_audio_batch(audio, audio_length)
                 sample_rates = self._split_sample_rates(sample_rate, len(audio_items))
                 transcripts = [
-                    self.recognizer.decode_samples(
+                    self.recognizer.decode_samples_with_metadata(
                         audio_item,
                         sample_rates[index],
                         beam_size=self.beam_size,
-                        hotwords=request_hotwords,
-                    )
+                        hotwords=merged_hotwords,
+                        ngram_lm=self._optional_token_lm(domain_settings.token_ngram_lm),
+                        word_ngram_lm=self._optional_word_lm(domain_settings.word_ngram_lm),
+                    ).transcript
                     for index, audio_item in enumerate(audio_items)
                 ]
                 out = pb_utils.Tensor(
                     "TRANSCRIPT",
                     self._format_transcript_output(transcripts, audio),
                 )
-                responses.append(pb_utils.InferenceResponse(output_tensors=[out]))
+                selected_domain_out = pb_utils.Tensor(
+                    "SELECTED_DOMAIN",
+                    self._format_domain_output(selected_domain, audio),
+                )
+                responses.append(pb_utils.InferenceResponse(output_tensors=[out, selected_domain_out]))
             except Exception as exc:
                 responses.append(
                     pb_utils.InferenceResponse(
@@ -291,6 +342,14 @@ class TritonPythonModel:
         return np.array([[value] for value in encoded], dtype=object)
 
     @staticmethod
+    def _format_domain_output(domain, original_audio):
+        encoded = domain.encode("utf-8")
+        if np.asarray(original_audio).ndim <= 1:
+            return np.array([encoded], dtype=object)
+        batch_size = np.asarray(original_audio).shape[0]
+        return np.array([[encoded] for _ in range(batch_size)], dtype=object)
+
+    @staticmethod
     def _decode_hotwords(value):
         hotwords = []
         for item in np.asarray(value).reshape(-1):
@@ -302,6 +361,31 @@ class TritonPythonModel:
             if text:
                 hotwords.append(text)
         return hotwords or None
+
+    @staticmethod
+    def _decode_domain(value):
+        values = np.asarray(value).reshape(-1)
+        if values.size == 0:
+            return ""
+        item = values[0]
+        if isinstance(item, bytes):
+            return item.decode("utf-8").strip()
+        return str(item).strip()
+
+    def _load_domains(self, path):
+        return load_domain_resources(path, base_dir=self.model_dir)
+
+    @staticmethod
+    def _optional_token_lm(lm):
+        if not lm.ngram_scores:
+            return None
+        return lm
+
+    @staticmethod
+    def _optional_word_lm(lm):
+        if not lm.ngram_scores:
+            return None
+        return lm
 '''
 
 
@@ -316,6 +400,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--hotword-complete-score", type=float, default=4.0)
     parser.add_argument("--ngram-lm-file", type=Path, help="Token n-gram LM JSON copied into each Triton model directory.")
     parser.add_argument("--ngram-lm-weight", type=float, default=0.0)
+    parser.add_argument("--domain-config-file", type=Path, help="Domain routing config JSON copied into each Triton model directory.")
     parser.add_argument("--overwrite", action="store_true")
     return parser.parse_args()
 
@@ -334,6 +419,7 @@ def main() -> None:
         hotword_complete_score=args.hotword_complete_score,
         ngram_lm_file=args.ngram_lm_file,
         ngram_lm_weight=args.ngram_lm_weight,
+        domain_config_file=args.domain_config_file,
     )
     print(f"Triton Python beam-search model repository generated at {args.output_dir}")
 
@@ -348,6 +434,7 @@ def build_repository(
     hotword_complete_score: float = 4.0,
     ngram_lm_file: Path | None = None,
     ngram_lm_weight: float = 0.0,
+    domain_config_file: Path | None = None,
 ) -> None:
     validate_onnx_dir(onnx_dir)
 
@@ -365,10 +452,12 @@ def build_repository(
             hotword_complete_score=hotword_complete_score,
             ngram_lm_file="",
             ngram_lm_weight=ngram_lm_weight,
+            domain_config_file="",
         ),
         onnx_dir=onnx_dir,
         hotwords_file=hotwords_file,
         ngram_lm_file=ngram_lm_file,
+        domain_config_file=domain_config_file,
     )
     write_model(
         output_dir=output_dir,
@@ -381,10 +470,12 @@ def build_repository(
             hotword_complete_score=hotword_complete_score,
             ngram_lm_file="",
             ngram_lm_weight=ngram_lm_weight,
+            domain_config_file="",
         ),
         onnx_dir=onnx_dir,
         hotwords_file=hotwords_file,
         ngram_lm_file=ngram_lm_file,
+        domain_config_file=domain_config_file,
     )
 
 
@@ -395,6 +486,7 @@ def write_model(
     onnx_dir: Path,
     hotwords_file: Path | None = None,
     ngram_lm_file: Path | None = None,
+    domain_config_file: Path | None = None,
 ) -> None:
     model_dir = output_dir / model_name / "1"
     model_dir.mkdir(parents=True, exist_ok=True)
@@ -406,8 +498,30 @@ def write_model(
         shutil.copy2(hotwords_file, model_dir / "hotwords.txt")
     if ngram_lm_file is not None:
         shutil.copy2(ngram_lm_file, model_dir / "ngram_lm.json")
+    if domain_config_file is not None:
+        shutil.copy2(domain_config_file, model_dir / "domain_config.json")
+        copy_domain_resources(domain_config_file, model_dir)
     for name in ["encoder.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt"]:
         shutil.copy2(onnx_dir / name, model_dir / name)
+
+
+def copy_domain_resources(domain_config_file: Path, model_dir: Path) -> None:
+    payload = json.loads(domain_config_file.read_text(encoding="utf-8"))
+    config_root = domain_config_file.parent
+    for config in payload.values():
+        for key in ("hotwords_file", "token_ngram_lm_file", "word_ngram_lm_file"):
+            value = str(config.get(key, "")).strip()
+            if not value:
+                continue
+            source = Path(value)
+            if source.is_absolute():
+                raise ValueError(f"{key} must be relative for Triton packaging: {value}")
+            source = config_root / source
+            if not source.is_file():
+                raise FileNotFoundError(f"Domain resource not found for {key}: {source}")
+            target = model_dir / value
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
 
 
 def validate_onnx_dir(onnx_dir: Path) -> None:

@@ -32,6 +32,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--hotword", action="append", default=[], help="On-the-fly hotword to send with this request.")
     parser.add_argument("--hotwords-file", type=Path, help="Text file with one on-the-fly hotword per line.")
+    parser.add_argument("--domain", help="Optional domain key used by the Triton backend to select LM/hotwords.")
     return parser.parse_args()
 
 
@@ -86,6 +87,7 @@ def infer_file(
     batched_input: bool = False,
     pad_to_samples: int | None = None,
     hotwords: list[str] | None = None,
+    domain: str | None = None,
 ) -> dict[str, object]:
     audio, sample_rate = load_audio_for_triton(audio_path)
     duration_sec = float(audio.shape[0] / sample_rate)
@@ -117,13 +119,22 @@ def infer_file(
         hotwords_input = grpcclient.InferInput("HOTWORDS", hotwords_array.shape, "BYTES")
         hotwords_input.set_data_from_numpy(hotwords_array)
         inputs.append(hotwords_input)
+    cleaned_domain = domain.strip() if domain else ""
+    if cleaned_domain:
+        domain_array = np.array([cleaned_domain.encode("utf-8")], dtype=object)
+        if batched_input:
+            domain_array = domain_array.reshape(1, 1)
+        domain_input = grpcclient.InferInput("DOMAIN", domain_array.shape, "BYTES")
+        domain_input.set_data_from_numpy(domain_array)
+        inputs.append(domain_input)
     transcript_output = grpcclient.InferRequestedOutput("TRANSCRIPT")
+    selected_domain_output = grpcclient.InferRequestedOutput("SELECTED_DOMAIN")
 
     started = time.perf_counter()
     result = client.infer(
         model_name=model_name,
         inputs=inputs,
-        outputs=[transcript_output],
+        outputs=[transcript_output, selected_domain_output],
     )
     latency_sec = time.perf_counter() - started
 
@@ -133,6 +144,7 @@ def infer_file(
         transcript = transcript_value.decode("utf-8")
     else:
         transcript = str(transcript_value)
+    selected_domain = decode_optional_string_output(result, "SELECTED_DOMAIN")
 
     return {
         "audio_path": str(audio_path),
@@ -143,10 +155,28 @@ def infer_file(
         "audio_length_samples": audio_length_samples,
         "padded_samples": int(audio.shape[0]),
         "hotwords": cleaned_hotwords,
+        "domain": cleaned_domain or None,
+        "selected_domain": selected_domain,
         "latency_ms": latency_sec * 1000.0,
         "realtime_factor": latency_sec / duration_sec if duration_sec > 0 else None,
         "transcript": transcript,
     }
+
+
+def decode_optional_string_output(result, name: str) -> str | None:
+    try:
+        value = result.as_numpy(name)
+    except Exception:
+        return None
+    if value is None:
+        return None
+    flattened = value.reshape(-1)
+    if flattened.size == 0:
+        return None
+    item = flattened[0]
+    if isinstance(item, bytes):
+        return item.decode("utf-8")
+    return str(item)
 
 
 def load_hotword_args(values: list[str], path: Path | None) -> list[str]:
@@ -173,6 +203,7 @@ def main() -> None:
         batched_input=args.batched_input,
         pad_to_samples=pad_to_samples,
         hotwords=hotwords,
+        domain=args.domain,
     )
     print(json.dumps(output, ensure_ascii=False, indent=2))
 

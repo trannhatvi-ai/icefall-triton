@@ -74,6 +74,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--url", default="localhost:8001")
     parser.add_argument("--model-name", default="transducer")
+    parser.add_argument("--domain", help="Optional domain key sent to the Triton backend.")
     parser.add_argument("--limit", type=int, default=20)
     parser.add_argument("--negative-limit", type=int, default=10)
     parser.add_argument("--max-hotwords", type=int, default=4)
@@ -210,6 +211,7 @@ def run_row(row: dict[str, object], args: argparse.Namespace, positive: bool) ->
         url=args.url,
         model_name=args.model_name,
         hotwords=None if args.no_request_hotwords else hotwords,
+        domain=args.domain,
     )
     hotword_hypothesis = str(inference["transcript"])
     baseline_word_counts = word_error_counts(reference, baseline_hypothesis)
@@ -227,6 +229,8 @@ def run_row(row: dict[str, object], args: argparse.Namespace, positive: bool) ->
         "baseline_hypothesis": baseline_hypothesis,
         "hotword_hypothesis": hotword_hypothesis,
         "latency_ms": round(float(inference["latency_ms"]), 3),
+        "domain": inference.get("domain"),
+        "selected_domain": inference.get("selected_domain"),
         "baseline_hotword_hits": count_hotword_hits(hotwords, baseline_hypothesis),
         "hotword_hits": count_hotword_hits(hotwords, hotword_hypothesis),
         "baseline_false_insertions": 0 if positive else count_hotword_hits(hotwords, baseline_hypothesis),

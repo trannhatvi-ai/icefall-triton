@@ -20,6 +20,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--manifest", type=Path, required=True, help="JSONL with audio_path and reference fields.")
     parser.add_argument("--url", default="localhost:8001", help="Triton gRPC URL.")
     parser.add_argument("--model-name", default="transducer")
+    parser.add_argument("--domain", help="Optional domain key sent to the Triton backend.")
     parser.add_argument("--limit", type=int, help="Optional maximum number of manifest rows to evaluate.")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--json-output", type=Path)
@@ -169,7 +170,7 @@ def load_manifest(path: Path) -> list[dict[str, object]]:
     return rows
 
 
-def evaluate_manifest(rows: list[dict[str, object]], url: str, model_name: str) -> dict[str, object]:
+def evaluate_manifest(rows: list[dict[str, object]], url: str, model_name: str, domain: str | None = None) -> dict[str, object]:
     from scripts.triton_asr.client_beam_triton import infer_file
 
     outputs = []
@@ -189,7 +190,7 @@ def evaluate_manifest(rows: list[dict[str, object]], url: str, model_name: str) 
     for row in rows:
         audio_path = Path(row["audio_path"])
         reference = str(row["reference"])
-        inference = infer_file(audio_path, url=url, model_name=model_name)
+        inference = infer_file(audio_path, url=url, model_name=model_name, domain=domain)
         hypothesis = str(inference["transcript"])
         word_counts = word_error_counts(reference, hypothesis)
         char_counts = char_error_counts(reference, hypothesis)
@@ -205,6 +206,8 @@ def evaluate_manifest(rows: list[dict[str, object]], url: str, model_name: str) 
                 "audio_path": str(audio_path),
                 "duration_sec": round(float(inference["duration_sec"]), 3),
                 "latency_ms": round(float(inference["latency_ms"]), 3),
+                "domain": inference.get("domain"),
+                "selected_domain": inference.get("selected_domain"),
                 "reference": reference,
                 "hypothesis": hypothesis,
                 **word_counts,
@@ -317,7 +320,7 @@ def main() -> None:
             raise SystemExit("--limit must be positive")
         rows = rows[: args.limit]
 
-    result = evaluate_manifest(rows, url=args.url, model_name=args.model_name)
+    result = evaluate_manifest(rows, url=args.url, model_name=args.model_name, domain=args.domain)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(render_markdown(args, result), encoding="utf-8")
     if args.json_output:
