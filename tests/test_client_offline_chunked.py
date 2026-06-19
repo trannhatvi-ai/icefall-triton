@@ -153,3 +153,17 @@ def test_evaluate_chunk_sizes_preserves_requested_order(monkeypatch):
     assert calls == [5.0, 10.0, 30.0]
     assert [row["chunk_seconds"] for row in result["rows"]] == [5.0, 10.0, 30.0]
     assert result["rows"][1]["wer"] == 0.0
+
+
+def test_boundary_metrics_review_can_drive_failure():
+    from scripts.triton_asr.client_offline_chunked import boundary_metrics
+
+    result = {
+        "chunk_seconds": 10.0,
+        "chunks": [
+            {"start_sec": 0.0, "end_sec": 9.0, "transcript": "HELLO"},
+            {"start_sec": 9.0, "end_sec": 20.0, "transcript": ""},
+        ],
+    }
+
+    assert boundary_metrics(result)["boundary_risk"] == "review"

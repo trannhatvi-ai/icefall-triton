@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import wave
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.triton_asr.client_beam_triton import infer_file, load_wav_for_triton
+from scripts.triton_asr.client_offline import DEFAULT_CLIENT_SCRIPT, run_official_client
 
 
 @dataclass(frozen=True)
@@ -32,7 +33,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--audio", type=Path, required=True)
     parser.add_argument("--url", default="localhost:8001")
     parser.add_argument("--model-name", default="transducer")
+    parser.add_argument("--client-script", type=Path, default=DEFAULT_CLIENT_SCRIPT)
+    parser.add_argument("--keep-client-stdout", action="store_true")
     parser.add_argument("--chunk-seconds", type=float, default=30.0)
+    parser.add_argument("--merge-max-overlap-words", type=int, default=12)
+    parser.add_argument("--max-chunk-concurrency", type=int, default=1)
+    parser.add_argument("--fail-on-boundary-risk", action="store_true")
     parser.add_argument(
         "--overlap-seconds",
         type=float,
@@ -148,17 +154,39 @@ def write_chunk_wav(path: Path, samples: np.ndarray, sample_rate: int) -> None:
         handle.writeframes(pcm.tobytes())
 
 
+def read_wav_float32(path: Path) -> tuple[np.ndarray, int]:
+    with wave.open(str(path), "rb") as handle:
+        channels = handle.getnchannels()
+        sample_width = handle.getsampwidth()
+        sample_rate = handle.getframerate()
+        frames = handle.readframes(handle.getnframes())
+    if channels != 1:
+        raise ValueError(f"{path} is not mono")
+    if sample_width != 2:
+        raise ValueError(f"{path} is not 16-bit PCM")
+    pcm = np.frombuffer(frames, dtype=np.int16).astype(np.float32)
+    return pcm / 32768.0, sample_rate
+
+
 def infer_chunked(
     audio_path: Path,
     url: str,
     model_name: str,
     chunk_seconds: float,
+    merge_max_overlap_words: int = 12,
+    max_chunk_concurrency: int = 1,
     overlap_seconds: float = 0.0,
     chunk_strategy: str = "fixed",
     boundary_search_seconds: float = 1.0,
     silence_threshold: float = 0.01,
+    client_script: Path = DEFAULT_CLIENT_SCRIPT,
+    keep_client_stdout: bool = False,
 ) -> dict[str, object]:
-    samples, sample_rate = load_wav_for_triton(audio_path)
+    if merge_max_overlap_words < 0:
+        raise ValueError("merge_max_overlap_words must be >= 0")
+    if max_chunk_concurrency <= 0:
+        raise ValueError("max_chunk_concurrency must be > 0")
+    samples, sample_rate = read_wav_float32(audio_path)
     if sample_rate != 16000:
         raise ValueError(f"Expected 16 kHz WAV, got {sample_rate}")
     chunks = split_samples(
@@ -171,31 +199,30 @@ def infer_chunked(
         silence_threshold=silence_threshold,
     )
     duration_sec = samples.shape[0] / sample_rate
-    chunk_results = []
     started_total = time.perf_counter()
 
     with tempfile.TemporaryDirectory(prefix="triton_chunked_asr_") as temp_dir:
         temp_root = Path(temp_dir)
+        chunk_paths = []
         for chunk in chunks:
             chunk_path = temp_root / f"chunk_{chunk.index:04d}.wav"
             write_chunk_wav(chunk_path, chunk.samples, sample_rate)
-            result = infer_file(chunk_path, url=url, model_name=model_name)
-            chunk_duration = (chunk.end_sample - chunk.start_sample) / sample_rate
-            latency_ms = float(result["latency_ms"])
-            chunk_results.append(
-                {
-                    "index": chunk.index,
-                    "start_sec": chunk.start_sample / sample_rate,
-                    "end_sec": chunk.end_sample / sample_rate,
-                    "duration_sec": chunk_duration,
-                    "latency_ms": latency_ms,
-                    "realtime_factor": latency_ms / 1000.0 / chunk_duration if chunk_duration else None,
-                    "transcript": result["transcript"],
-                }
-            )
+            chunk_paths.append((chunk, chunk_path))
+        chunk_results = infer_chunk_paths(
+            chunk_paths,
+            sample_rate=sample_rate,
+            url=url,
+            model_name=model_name,
+            max_chunk_concurrency=max_chunk_concurrency,
+            client_script=client_script,
+            keep_client_stdout=keep_client_stdout,
+        )
 
-    total_latency_ms = (time.perf_counter() - started_total) * 1000.0
-    transcript = merge_transcripts([str(row["transcript"]).strip() for row in chunk_results if row["transcript"]])
+    total_wall_latency_ms = (time.perf_counter() - started_total) * 1000.0
+    transcript = merge_transcripts(
+        [str(row["transcript"]).strip() for row in chunk_results if row["transcript"]],
+        max_overlap_words=merge_max_overlap_words,
+    )
     return {
         "audio_path": str(audio_path),
         "url": url,
@@ -203,15 +230,84 @@ def infer_chunked(
         "sample_rate": sample_rate,
         "duration_sec": duration_sec,
         "chunk_seconds": chunk_seconds,
+        "merge_max_overlap_words": merge_max_overlap_words,
+        "max_chunk_concurrency": max_chunk_concurrency,
         "overlap_seconds": overlap_seconds,
         "chunk_strategy": chunk_strategy,
         "boundary_search_seconds": boundary_search_seconds,
         "silence_threshold": silence_threshold,
         "chunk_count": len(chunk_results),
-        "total_latency_ms": total_latency_ms,
-        "realtime_factor": total_latency_ms / 1000.0 / duration_sec if duration_sec else None,
+        "total_latency_ms": total_wall_latency_ms,
+        "total_wall_latency_ms": total_wall_latency_ms,
+        "realtime_factor": total_wall_latency_ms / 1000.0 / duration_sec if duration_sec else None,
         "transcript": transcript,
         "chunks": chunk_results,
+    }
+
+
+def infer_chunk_paths(
+    chunk_paths: list[tuple[AudioChunk, Path]],
+    sample_rate: int,
+    url: str,
+    model_name: str,
+    max_chunk_concurrency: int,
+    client_script: Path = DEFAULT_CLIENT_SCRIPT,
+    keep_client_stdout: bool = False,
+) -> list[dict[str, object]]:
+    if max_chunk_concurrency <= 1:
+        return [
+            infer_one_chunk(
+                chunk,
+                chunk_path,
+                sample_rate=sample_rate,
+                url=url,
+                model_name=model_name,
+                client_script=client_script,
+                keep_client_stdout=keep_client_stdout,
+            )
+            for chunk, chunk_path in chunk_paths
+        ]
+    results = []
+    with ThreadPoolExecutor(max_workers=max_chunk_concurrency) as executor:
+        futures = [
+            executor.submit(
+                infer_one_chunk,
+                chunk,
+                chunk_path,
+                sample_rate=sample_rate,
+                url=url,
+                model_name=model_name,
+                client_script=client_script,
+                keep_client_stdout=keep_client_stdout,
+            )
+            for chunk, chunk_path in chunk_paths
+        ]
+        for future in as_completed(futures):
+            results.append(future.result())
+    return sorted(results, key=lambda row: int(row["index"]))
+
+
+def infer_one_chunk(
+    chunk: AudioChunk,
+    chunk_path: Path,
+    sample_rate: int,
+    url: str,
+    model_name: str,
+    client_script: Path = DEFAULT_CLIENT_SCRIPT,
+    keep_client_stdout: bool = False,
+) -> dict[str, object]:
+    started = time.perf_counter()
+    transcript = run_official_client(client_script, chunk_path, url, model_name, keep_client_stdout)
+    chunk_duration = (chunk.end_sample - chunk.start_sample) / sample_rate
+    latency_ms = (time.perf_counter() - started) * 1000.0
+    return {
+        "index": chunk.index,
+        "start_sec": chunk.start_sample / sample_rate,
+        "end_sec": chunk.end_sample / sample_rate,
+        "duration_sec": chunk_duration,
+        "latency_ms": latency_ms,
+        "realtime_factor": latency_ms / 1000.0 / chunk_duration if chunk_duration else None,
+        "transcript": transcript,
     }
 
 
@@ -251,6 +347,8 @@ def evaluate_chunk_sizes(
     model_name: str,
     chunk_seconds_list: list[float],
     reference: str | None = None,
+    merge_max_overlap_words: int = 12,
+    max_chunk_concurrency: int = 1,
     overlap_seconds: float = 0.0,
     chunk_strategy: str = "fixed",
     boundary_search_seconds: float = 1.0,
@@ -263,6 +361,8 @@ def evaluate_chunk_sizes(
             url=url,
             model_name=model_name,
             chunk_seconds=chunk_seconds,
+            merge_max_overlap_words=merge_max_overlap_words,
+            max_chunk_concurrency=max_chunk_concurrency,
             overlap_seconds=overlap_seconds,
             chunk_strategy=chunk_strategy,
             boundary_search_seconds=boundary_search_seconds,
@@ -288,6 +388,8 @@ def evaluate_chunk_sizes(
         "model_name": model_name,
         "reference": reference,
         "overlap_seconds": overlap_seconds,
+        "merge_max_overlap_words": merge_max_overlap_words,
+        "max_chunk_concurrency": max_chunk_concurrency,
         "chunk_strategy": chunk_strategy,
         "boundary_search_seconds": boundary_search_seconds,
         "silence_threshold": silence_threshold,
@@ -409,6 +511,8 @@ def build_chunk_sweep_markdown(result: dict[str, object]) -> str:
         f"- Audio: `{result['audio_path']}`",
         f"- Triton URL: `{result['url']}`",
         f"- Model name: `{result['model_name']}`",
+        f"- Merge max overlap words: `{result.get('merge_max_overlap_words', 12)}`",
+        f"- Max chunk concurrency: `{result.get('max_chunk_concurrency', 1)}`",
         f"- Overlap seconds: `{result.get('overlap_seconds', 0.0)}`",
         f"- Chunk strategy: `{result.get('chunk_strategy', 'fixed')}`",
         f"- Boundary search seconds: `{result.get('boundary_search_seconds', 0.0)}`",
@@ -468,6 +572,8 @@ def main() -> None:
             model_name=args.model_name,
             chunk_seconds_list=parse_chunk_seconds_list(args.chunk_seconds_list),
             reference=reference,
+            merge_max_overlap_words=args.merge_max_overlap_words,
+            max_chunk_concurrency=args.max_chunk_concurrency,
             overlap_seconds=args.overlap_seconds,
             chunk_strategy=args.chunk_strategy,
             boundary_search_seconds=args.boundary_search_seconds,
@@ -480,12 +586,21 @@ def main() -> None:
             url=args.url,
             model_name=args.model_name,
             chunk_seconds=args.chunk_seconds,
+            merge_max_overlap_words=args.merge_max_overlap_words,
+            max_chunk_concurrency=args.max_chunk_concurrency,
             overlap_seconds=args.overlap_seconds,
             chunk_strategy=args.chunk_strategy,
             boundary_search_seconds=args.boundary_search_seconds,
             silence_threshold=args.silence_threshold,
+            client_script=args.client_script,
+            keep_client_stdout=args.keep_client_stdout,
         )
         markdown = build_markdown_report(result)
+    if args.fail_on_boundary_risk:
+        rows = result.get("rows")
+        risks = [str(row.get("boundary_risk")) for row in rows] if isinstance(rows, list) else [boundary_metrics(result)["boundary_risk"]]
+        if any(risk == "review" for risk in risks):
+            raise SystemExit("Boundary risk review detected")
     text = json.dumps(result, ensure_ascii=False, indent=2)
     print(text)
     if args.json_output:

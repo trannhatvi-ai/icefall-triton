@@ -1,115 +1,100 @@
-# Icefall Triton ASR
+# Icefall Sherpa Triton Offline ASR
 
-Offline ASR proof of concept using the Icefall LibriSpeech
-`pruned_transducer_stateless7` transducer exported to ONNX and served through a
-Triton Python backend. The runtime path uses a custom Python beam search, not
-`sherpa-onnx`.
-
-## Read First
-
-| Need | File |
-| --- | --- |
-| Current status and mentor handoff | `docs/notion_asr_triton_report_v3.md` |
-| Documentation index | `docs/README.md` |
-| Triton setup and runbook | `docs/triton_asr_serving.md` |
-| Backend architecture | `docs/triton_python_beam_backend.md` |
-| Batching and GPU analysis | `docs/triton_batching_analysis.md` |
-| Model quality summary | `docs/model_quality_comparison.md` |
-| Artifact readiness audit | `docs/triton_batching_chunking_audit.md` |
-
-Detailed benchmark snapshots and older report versions are kept under
-`docs/archive/`. Machine-readable benchmark outputs are local artifacts under
-`benchmark/outputs/` and are ignored by Git.
-
-## Current Status
-
-| Area | Status | Evidence |
-| --- | --- | --- |
-| Model checkpoint | Done | `models/hf_direct_test/exp/pretrained.pt` |
-| ONNX export | Done | `encoder.onnx`, `decoder.onnx`, `joiner.onnx` |
-| Custom beam search | Done | `scripts/triton_asr/custom_beam_decode.py` |
-| Triton Python backend | Done | `models/triton_beam_asr_model_repository` |
-| Live Triton serving | Verified | Health endpoint and model `transducer` READY |
-| LibriSpeech quality | Verified | `docs/model_quality_comparison.md` |
-| Dynamic batching analysis | Measured | `docs/triton_batching_analysis.md` |
-| Long-audio chunking | Measured | `docs/notion_asr_triton_report_v3.md` |
-| Local upload UI | Available | `scripts/triton_asr/local_demo_server.py` |
-| Streaming/WebSocket | Out of current scope | Offline ASR only |
-| Vietnamese ASR model | Out of current scope | Current model is English LibriSpeech |
-
-## Main Flow
+This repository is scoped to customizing Sherpa's offline Triton model repository:
 
 ```text
-WAV 16 kHz mono
-  -> client_beam_triton.py
-  -> Triton gRPC input AUDIO + SAMPLE_RATE
-  -> TritonPythonModel.execute()
-  -> kaldifeat fbank
-  -> encoder.onnx
-  -> custom modified beam search
-  -> decoder.onnx + joiner.onnx
-  -> tokens.txt
-  -> transcript
+https://github.com/k2-fsa/sherpa/tree/master/triton/model_repo_offline
 ```
 
-## Key Commands
+The main job here is to export or collect Icefall ONNX artifacts, copy Sherpa's
+`triton/model_repo_offline` template, render its Triton config templates, and run
+offline ASR through Triton.
 
-Export ONNX from WSL:
+## Current Scope
 
-```bash
-cd /mnt/d/AI_thucchien/VSF/icefall-triton
-export LD_LIBRARY_PATH=/mnt/d/AI_thucchien/VSF/icefall-triton/.venv-icefall310/lib:$LD_LIBRARY_PATH
-bash scripts/triton_asr/export_onnx.sh
+| Area | Status |
+| --- | --- |
+| Source template | Sherpa `triton/model_repo_offline` |
+| Model family | Icefall LibriSpeech `pruned_transducer_stateless7` |
+| Runtime shape | Sherpa Triton offline pipeline: `feature_extractor`, `encoder`, `decoder`, `joiner`, `scorer`, `transducer` |
+| Client path | Official Triton-ASR-Client wrapper |
+| Out of scope | Custom Python beam backend, dynamic batching production package, hotword/domain LM experiments |
+
+## Repository Layout
+
+| Path | Purpose |
+| --- | --- |
+| `scripts/triton_asr/build_model_repo.py` | Clone Sherpa if needed and generate a local `model_repo_offline`-style Triton repo |
+| `scripts/triton_asr/client_offline.py` | Run one 16 kHz mono WAV through the Sherpa Triton client |
+| `scripts/triton_asr/client_offline_chunked.py` | Split long offline WAVs into chunks and call the same Triton client |
+| `scripts/triton_asr/benchmark_wer.py` | Measure WER/CER from a JSONL manifest against real Triton inference |
+| `scripts/triton_asr/download_pretrained.py` | Download the Icefall pretrained checkpoint assets |
+| `scripts/triton_asr/export_onnx.sh` | Export encoder/decoder/joiner ONNX artifacts |
+| `scripts/triton_asr/prepare_librispeech_eval.py` | Build LibriSpeech evaluation manifests |
+| `scripts/triton_asr/prepare_peoples_speech_eval.py` | Build People's Speech evaluation manifests |
+
+Generated model directories, caches, audio, ONNX files, and benchmark outputs are
+ignored by Git.
+
+## Build Sherpa Model Repository
+
+First prepare ONNX artifacts containing:
+
+```text
+encoder.onnx
+decoder.onnx
+joiner.onnx
+bpe.model
+tokens.txt
 ```
 
-Build the Triton model repository:
+Then generate the Triton model repository:
 
 ```bash
-.cache/micromamba/bin/micromamba run -p .venv-icefall310 python \
-  scripts/triton_asr/build_triton_beam_repo.py \
-  --onnx-dir models/hf_direct_test/onnx \
-  --output-dir models/triton_beam_asr_model_repository \
-  --beam-size 4 \
-  --num-threads 2 \
+python scripts/triton_asr/build_model_repo.py \
+  --onnx-dir models/icefall_librispeech_pruned_transducer_stateless7/onnx \
+  --output-dir models/triton_asr_model_repository \
+  --max-batch 512 \
   --overwrite
 ```
 
-Start Triton:
+The script clones Sherpa into `.cache/sherpa` when that checkout is missing, then
+copies `.cache/sherpa/triton/model_repo_offline` into the output directory.
 
-```powershell
-bash scripts/triton_asr/run_triton_beam_server.sh
-```
+## Run One WAV
 
-Run one inference:
+Start Triton separately with the generated repository, then call:
 
 ```bash
-.cache/micromamba/bin/micromamba run -p .venv-icefall310 python \
-  scripts/triton_asr/client_beam_triton.py \
+python scripts/triton_asr/client_offline.py \
   --audio models/hf_direct_test/test_wavs/1089-134686-0001.wav \
-  --url localhost:8001
+  --url localhost:8001 \
+  --model-name transducer
 ```
 
-Start the local upload UI:
+Input WAV requirements:
+
+- mono
+- 16 kHz
+- 16-bit PCM
+
+## Measure WER
+
+Use a JSONL manifest with `audio_path` and `reference`:
 
 ```bash
-.cache/micromamba/bin/micromamba run -p ./.venv-icefall310 python \
-  scripts/triton_asr/local_demo_server.py \
-  --host 0.0.0.0 \
-  --port 7860 \
-  --triton-url localhost:8001
-```
-
-Open:
-
-```text
-http://localhost:7860
+python scripts/triton_asr/benchmark_wer.py \
+  --manifest benchmark/outputs/eval_manifest.jsonl \
+  --url localhost:8001 \
+  --model-name transducer \
+  --output docs/triton_asr_wer_results.md \
+  --json-output benchmark/outputs/triton_asr_wer_results.json
 ```
 
 ## Limits
 
-- Offline file ASR only; no streaming/WebSocket path yet.
-- English LibriSpeech pretrained model only; not a Vietnamese ASR model.
-- Python beam search is CPU-heavy; RTX 3050 CUDA execution was measured but did
-  not justify a GPU speedup claim.
-- `benchmark/outputs/` is intentionally ignored; rerun scripts to regenerate
-  local JSON artifacts.
+- Offline file ASR only.
+- Current model target is English LibriSpeech.
+- This cleanup intentionally removed the previous custom Python beam-search
+  backend and production packaging path so the repo matches the Sherpa template
+  customization task.

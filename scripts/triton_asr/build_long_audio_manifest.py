@@ -2,17 +2,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 import wave
 from pathlib import Path
 
 import numpy as np
-
-ROOT = Path(__file__).resolve().parents[2]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from scripts.triton_asr.client_beam_triton import load_audio_for_triton
 
 
 def parse_args() -> argparse.Namespace:
@@ -64,7 +57,7 @@ def build_long_audio(
     total_samples = 0
 
     for row in rows:
-        audio, row_sample_rate = load_audio_for_triton(Path(row["audio_path"]))
+        audio, row_sample_rate = read_wav_float32(Path(row["audio_path"]))
         if row_sample_rate != sample_rate:
             raise ValueError(f"{row['audio_path']} has sample_rate={row_sample_rate}, expected {sample_rate}")
         if audio.ndim != 1:
@@ -95,6 +88,20 @@ def build_long_audio(
     output_manifest.parent.mkdir(parents=True, exist_ok=True)
     output_manifest.write_text(json.dumps(manifest_row, ensure_ascii=False) + "\n", encoding="utf-8")
     return manifest_row
+
+
+def read_wav_float32(path: Path) -> tuple[np.ndarray, int]:
+    with wave.open(str(path), "rb") as handle:
+        channels = handle.getnchannels()
+        sample_width = handle.getsampwidth()
+        sample_rate = handle.getframerate()
+        frames = handle.readframes(handle.getnframes())
+    if channels != 1:
+        raise ValueError(f"{path} is not mono")
+    if sample_width != 2:
+        raise ValueError(f"{path} is not 16-bit PCM")
+    pcm = np.frombuffer(frames, dtype=np.int16).astype(np.float32)
+    return pcm / 32768.0, sample_rate
 
 
 def write_wav(path: Path, audio: np.ndarray, sample_rate: int) -> None:

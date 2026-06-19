@@ -1,13 +1,16 @@
 .cache/
+.pytest_cache/
 .venv/
 .venv-*/
 icefall/
+dist/
 __pycache__/
 *.py[cod]
 models/
 benchmark/outputs/
 docker_pull_*.log
 docker_pull_*.err.log
+*.log
 *.onnx
 *.pt
 *.pth

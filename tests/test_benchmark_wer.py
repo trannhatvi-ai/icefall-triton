@@ -71,122 +71,69 @@ def test_load_manifest_supports_jsonl_paths(tmp_path: Path):
     assert rows == [{"audio_path": wav, "reference": "THE REFERENCE TEXT"}]
 
 
+def test_load_manifest_supports_repo_relative_paths(tmp_path: Path):
+    import scripts.triton_asr.benchmark_wer as benchmark_wer
+
+    wav = tmp_path / "benchmark" / "outputs" / "sample.wav"
+    wav.parent.mkdir(parents=True)
+    wav.write_bytes(b"not a real wav")
+    manifest = tmp_path / "benchmark" / "outputs" / "manifest.jsonl"
+    manifest.write_text(
+        '{"audio_path":"benchmark/outputs/sample.wav","reference":"THE REFERENCE TEXT"}\n',
+        encoding="utf-8",
+    )
+
+    original_root = benchmark_wer.ROOT
+    benchmark_wer.ROOT = tmp_path
+    try:
+        rows = benchmark_wer.load_manifest(manifest)
+    finally:
+        benchmark_wer.ROOT = original_root
+
+    assert rows == [{"audio_path": wav, "reference": "THE REFERENCE TEXT"}]
+
+
+def test_evaluate_manifest_uses_official_sherpa_client(tmp_path: Path, monkeypatch):
+    import scripts.triton_asr.benchmark_wer as benchmark_wer
+
+    wav_path = tmp_path / "sample.wav"
+    wav_path.write_bytes(b"not a real wav")
+    calls = []
+
+    def fake_read_wav_info(audio_path):
+        calls.append(("read_wav_info", audio_path))
+        return type("WavInfo", (), {"duration_sec": 1.0})()
+
+    def fake_run_official_client(client_script, audio_path, url, model_name, keep_stdout):
+        calls.append(("run_official_client", client_script, audio_path, url, model_name, keep_stdout))
+        return "HELLO WORLD"
+
+    monkeypatch.setattr("scripts.triton_asr.client_offline.read_wav_info", fake_read_wav_info)
+    monkeypatch.setattr("scripts.triton_asr.client_offline.run_official_client", fake_run_official_client)
+
+    result = benchmark_wer.evaluate_manifest(
+        [{"audio_path": wav_path, "reference": "hello world"}],
+        url="localhost:8001",
+        model_name="transducer",
+        client_script=Path("client.py"),
+        keep_client_stdout=True,
+    )
+
+    assert result["summary"]["wer"] == 0.0
+    assert calls == [
+        ("read_wav_info", wav_path),
+        (
+            "run_official_client",
+            Path("client.py"),
+            wav_path,
+            "localhost:8001",
+            "transducer",
+            True,
+        ),
+    ]
+
+
 def test_prepare_peoples_speech_safe_name_keeps_local_filename_safe():
     from scripts.triton_asr.prepare_peoples_speech_eval import safe_name
 
     assert safe_name("folder/name with spaces.flac") == "folder_name_with_spaces.flac"
-
-
-def test_dynamic_batching_selects_same_audio_shape(tmp_path: Path):
-    from scripts.triton_asr.benchmark_batching import select_audio_files
-
-    files = [tmp_path / "a.wav", tmp_path / "b.wav"]
-
-    assert select_audio_files(files, 4, "dynamic") == [files[0], files[0], files[0], files[0]]
-    assert select_audio_files(files, 4, "concurrent") == [files[0], files[1], files[0], files[1]]
-
-
-def test_latency_first_policy_keeps_short_files_away_from_long_files(tmp_path: Path):
-    from scripts.triton_asr.benchmark_batching import build_workload, parse_duration_buckets
-
-    short_a = tmp_path / "short_a.wav"
-    short_b = tmp_path / "short_b.wav"
-    long = tmp_path / "long.wav"
-    files = [short_a, short_b, long]
-    durations = {short_a: 2.0, short_b: 2.4, long: 30.0}
-
-    workload = build_workload(
-        files,
-        batch_size=2,
-        mode="dynamic",
-        policy="latency_first",
-        buckets=parse_duration_buckets("0-5,5-15,15-60"),
-        mixed_short_long=True,
-        duration_lookup=durations,
-    )
-
-    assert workload.duration_bucket == "0-5"
-    assert workload.files == [short_a, short_b]
-    assert workload.shape_compatible is False
-
-
-def test_throughput_first_policy_can_mix_short_and_long_files(tmp_path: Path):
-    from scripts.triton_asr.benchmark_batching import build_workload, parse_duration_buckets
-
-    short = tmp_path / "short.wav"
-    mid = tmp_path / "mid.wav"
-    long = tmp_path / "long.wav"
-    files = [short, mid, long]
-    durations = {short: 2.0, mid: 9.0, long: 30.0}
-
-    workload = build_workload(
-        files,
-        batch_size=3,
-        mode="dynamic",
-        policy="throughput_first",
-        buckets=parse_duration_buckets("0-5,5-15,15-60"),
-        mixed_short_long=True,
-        duration_lookup=durations,
-    )
-
-    assert workload.duration_bucket == "mixed"
-    assert workload.queue_delay_us == 100000
-    assert workload.files == [short, mid, long]
-    assert workload.shape_compatible is False
-
-
-def test_all_buckets_policy_processes_short_and_long_buckets(tmp_path: Path):
-    from scripts.triton_asr.benchmark_batching import build_workload_plan, combine_workloads, parse_duration_buckets
-
-    short_a = tmp_path / "short_a.wav"
-    short_b = tmp_path / "short_b.wav"
-    long = tmp_path / "long.wav"
-    files = [short_a, short_b, long]
-    durations = {short_a: 2.0, short_b: 2.4, long: 30.0}
-
-    workloads = build_workload_plan(
-        files,
-        batch_size=4,
-        mode="dynamic",
-        policy="all_buckets",
-        buckets=parse_duration_buckets("0-5,5-15,15-60"),
-        mixed_short_long=True,
-        duration_lookup=durations,
-    )
-    combined = combine_workloads(workloads)
-
-    assert [workload.duration_bucket for workload in workloads] == ["0-5", "15-60"]
-    assert workloads[0].files == [short_a, short_b]
-    assert workloads[1].files == [long]
-    assert combined.duration_bucket == "0-5 + 15-60"
-    assert combined.policy == "all_buckets"
-
-
-def test_apply_sla_marks_recommended_rows():
-    from scripts.triton_asr.benchmark_batching import apply_sla
-
-    rows = [
-        {
-            "policy": "throughput_first",
-            "short_file_p95_ms": 2200.0,
-            "long_file_latency_ms": 1800.0,
-            "rtf": 0.15,
-            "throughput_audio_sec_per_sec": 7.0,
-        },
-        {
-            "policy": "all_buckets",
-            "short_file_p95_ms": 700.0,
-            "long_file_latency_ms": 2300.0,
-            "rtf": 0.18,
-            "throughput_audio_sec_per_sec": 5.6,
-        },
-    ]
-
-    analyzed = apply_sla(rows, short_p95_sla_ms=1000.0, long_latency_sla_ms=3000.0, rtf_target=1.0)
-
-    assert analyzed[0]["meets_short_p95_sla"] is False
-    assert analyzed[0]["recommended"] is False
-    assert analyzed[1]["meets_short_p95_sla"] is True
-    assert analyzed[1]["meets_long_latency_sla"] is True
-    assert analyzed[1]["recommended"] is True
-    assert "meets SLA" in analyzed[1]["sla_observation"]
