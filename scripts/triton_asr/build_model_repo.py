@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_ONNX_DIR = ROOT / "models/icefall_librispeech_pruned_transducer_stateless7/onnx"
+DEFAULT_ONNX_DIR = ROOT / "models/hf_direct_test/onnx"
 DEFAULT_OUTPUT_DIR = ROOT / "models/triton_asr_model_repository"
 DEFAULT_SHERPA_DIR = ROOT / ".cache/sherpa"
 SHERPA_REPO = "https://github.com/k2-fsa/sherpa.git"

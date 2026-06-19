@@ -52,7 +52,7 @@ Then generate the Triton model repository:
 
 ```bash
 python scripts/triton_asr/build_model_repo.py \
-  --onnx-dir models/icefall_librispeech_pruned_transducer_stateless7/onnx \
+  --onnx-dir models/hf_direct_test/onnx \
   --output-dir models/triton_asr_model_repository \
   --max-batch 512 \
   --overwrite
